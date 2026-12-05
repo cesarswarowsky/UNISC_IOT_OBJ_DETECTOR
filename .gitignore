@@ -1,0 +1,18 @@
+# PlatformIO: compilação, dependências e modelo baixado localmente
+/.pio/
+
+# Configuração local do VS Code gerada pelo PlatformIO
+/.vscode/
+
+# Cache e ambientes virtuais de scripts Python
+__pycache__/
+*.py[cod]
+/.venv/
+
+# Arquivos temporários de edição, logs e metadados do sistema
+~$*
+*.tmp
+*.log
+Thumbs.db
+Desktop.ini
+.DS_Store
