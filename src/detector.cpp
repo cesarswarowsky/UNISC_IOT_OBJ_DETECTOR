@@ -3,24 +3,20 @@
 #include <algorithm>
 #include <cmath>
 
-const char* const labels[] = {
+extern "C" const unsigned char detector_model[], face_model[];
+
+namespace {
+const char* const objectLabels[] = {
     "Aviao", "Bicicleta", "Passaro", "Barco", "Garrafa", "Onibus", "Carro", "Gato",
     "Cadeira", "Vaca", "Mesa", "Cachorro", "Cavalo", "Moto", "Pessoa",
     "Planta em vaso", "Ovelha", "Sofa", "Trem", "Monitor/TV"
 };
+const char* const faceLabels[] = {"Rosto"};
 
-namespace {
-constexpr int GridWidth = 10;
-constexpr int GridHeight = 7;
-constexpr int Cells = GridWidth * GridHeight;
-constexpr int Classes = sizeof(labels) / sizeof(labels[0]);
 constexpr float ConfidenceThreshold = 0.50f;
 constexpr float OverlapThreshold = 0.30f;
-constexpr float Anchors[][2] = {
-    {1.08f, 1.19f}, {3.42f, 4.41f}, {6.63f, 11.38f},
-    {9.42f, 5.11f}, {16.62f, 10.52f}
-};
-constexpr int AnchorCount = sizeof(Anchors) / sizeof(Anchors[0]);
+constexpr int MaxCells = 20 * 15;
+Detection candidates[AnchorCount * MaxCells];
 
 float sigmoid(float value) {
     return 1.0f / (1.0f + std::exp(-value));
@@ -39,38 +35,51 @@ float overlap(const Detection& a, const Detection& b) {
 }
 }
 
-size_t decodeDetections(const float* output, size_t bytes, Detection (&results)[MaxDetections]) {
-    if (!output || bytes != Cells * AnchorCount * (5 + Classes) * sizeof(float)) {
+const DetectorModel models[2] = {
+    {"Objetos gerais", detector_model, objectLabels, 20, 10, 7,
+     {{1.08f, 1.19f}, {3.42f, 4.41f}, {6.63f, 11.38f}, {9.42f, 5.11f}, {16.62f, 10.52f}}},
+    {"Rostos", face_model, faceLabels, 1, 20, 15,
+     {{1.889f, 2.5245f}, {2.9465f, 3.94056f}, {3.99987f, 5.3658f},
+      {5.155437f, 6.718375f}, {6.92275f, 9.01025f}}}
+};
+
+size_t outputSize(const DetectorModel& model) {
+    return model.gridWidth * model.gridHeight * AnchorCount * (5 + model.classes) * sizeof(float);
+}
+
+size_t decodeDetections(const DetectorModel& model, const float* output, size_t bytes,
+                        Detection (&results)[MaxDetections]) {
+    const int cells = model.gridWidth * model.gridHeight;
+    if (!output || bytes != outputSize(model) || cells > MaxCells) {
         return 0;
     }
 
-    Detection candidates[AnchorCount * Cells];
     size_t count = 0;
     for (int anchor = 0; anchor < AnchorCount; ++anchor) {
-        const float* planes = output + anchor * (5 + Classes) * Cells;
-        for (int cell = 0; cell < Cells; ++cell) {
-            const float objectness = sigmoid(planes[4 * Cells + cell]);
+        const float* planes = output + anchor * (5 + model.classes) * cells;
+        for (int cell = 0; cell < cells; ++cell) {
+            const float objectness = sigmoid(planes[4 * cells + cell]);
             if (objectness < ConfidenceThreshold) continue;
 
             int category = 0;
-            const float* scores = planes + 5 * Cells + cell;
-            for (int index = 1; index < Classes; ++index) {
-                if (scores[index * Cells] > scores[category * Cells]) category = index;
+            const float* scores = planes + 5 * cells + cell;
+            for (int index = 1; index < model.classes; ++index) {
+                if (scores[index * cells] > scores[category * cells]) category = index;
             }
-            const float best = scores[category * Cells];
+            const float best = scores[category * cells];
             float sum = 0;
-            for (int index = 0; index < Classes; ++index) {
-                sum += std::exp(scores[index * Cells] - best);
+            for (int index = 0; index < model.classes; ++index) {
+                sum += std::exp(scores[index * cells] - best);
             }
             const float confidence = objectness / sum;
             if (!std::isfinite(confidence) || confidence < ConfidenceThreshold) continue;
 
-            const float x = (cell % GridWidth + sigmoid(planes[cell])) * FrameWidth / GridWidth;
-            const float y = (cell / GridWidth + sigmoid(planes[Cells + cell])) * FrameHeight / GridHeight;
-            const float halfWidth = std::exp(planes[2 * Cells + cell]) * Anchors[anchor][0] *
-                                    FrameWidth / (2 * GridWidth);
-            const float halfHeight = std::exp(planes[3 * Cells + cell]) * Anchors[anchor][1] *
-                                     FrameHeight / (2 * GridHeight);
+            const float x = (cell % model.gridWidth + sigmoid(planes[cell])) * FrameWidth / model.gridWidth;
+            const float y = (cell / model.gridWidth + sigmoid(planes[cells + cell])) * FrameHeight / model.gridHeight;
+            const float halfWidth = std::exp(planes[2 * cells + cell]) * model.anchors[anchor][0] *
+                                    FrameWidth / (2 * model.gridWidth);
+            const float halfHeight = std::exp(planes[3 * cells + cell]) * model.anchors[anchor][1] *
+                                     FrameHeight / (2 * model.gridHeight);
             const int left = clip(x - halfWidth, FrameWidth - 1);
             const int top = clip(y - halfHeight, FrameHeight - 1);
             const int right = clip(x + halfWidth, FrameWidth);

@@ -12,5 +12,19 @@ struct Detection {
     float confidence;
 };
 
-extern const char* const labels[];
-size_t decodeDetections(const float* output, size_t bytes, Detection (&results)[MaxDetections]);
+constexpr int AnchorCount = 5;
+
+struct DetectorModel {
+    const char* name;
+    const unsigned char* weights;
+    const char* const* labels;
+    int classes;
+    int gridWidth;
+    int gridHeight;
+    float anchors[AnchorCount][2];
+};
+
+extern const DetectorModel models[2];
+size_t outputSize(const DetectorModel& model);
+size_t decodeDetections(const DetectorModel& model, const float* output, size_t bytes,
+                        Detection (&results)[MaxDetections]);

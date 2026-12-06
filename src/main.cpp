@@ -1,20 +1,76 @@
 #include <Arduino.h>
-#include <Maix_KPU.h>
 #include <Sipeed_OV2640.h>
 #include <Sipeed_ST7789.h>
 #include "detector.h"
+#include "unisc_logo.h"
 
-extern "C" uint8_t detector_model[];
+extern "C" {
+#include "kpu.h"
+#include "sysctl.h"
+}
 
 namespace {
 SPIClass lcdSpi(SPI0);
 Sipeed_ST7789 lcd(FrameWidth, FrameHeight, lcdSpi);
 Sipeed_OV2640 camera(FRAMESIZE_QVGA, PIXFORMAT_RGB565);
-KPUClass accelerator;
+enum class Screen { Menu, Detection, Error };
+constexpr size_t ModelCount = sizeof(models) / sizeof(models[0]);
+constexpr uint8_t NanoRxPin = 9;
+constexpr uint8_t NanoTxPin = 10;
+kpu_model_context_t accelerator{};
+volatile bool inferenceComplete = true;
+Screen screen = Screen::Menu;
+size_t selected = 0;
 bool cameraReady = false;
 bool modelReady = false;
+bool nanoSeen = false;
 unsigned long lastReport = 0;
 unsigned long lastHeartbeat = 0;
+
+constexpr uint16_t rgb565(uint32_t rgb) {
+    return ((rgb & 0xf80000) >> 8) | ((rgb & 0x00fc00) >> 5) | ((rgb & 0x0000f8) >> 3);
+}
+
+constexpr uint16_t UniscBlue = rgb565(0x13579e);
+constexpr uint16_t UniscNavy = rgb565(0x1c467b);
+constexpr uint16_t UniscGold = rgb565(0xeec012);
+constexpr uint16_t UniscRed = rgb565(0xbc171b);
+constexpr uint16_t MenuBackground = rgb565(0xeff4fa);
+
+void printText(int x, int y, const char* text, uint16_t color, uint8_t size = 1) {
+    lcd.setTextSize(size);
+    lcd.setCursor(x, y);
+    lcd.setTextColor(color);
+    lcd.print(text);
+    lcd.setTextSize(1);
+}
+
+void centerText(int y, const char* text, uint16_t color, uint8_t size = 1) {
+    printText((FrameWidth - static_cast<int>(strlen(text)) * 6 * size) / 2, y, text, color, size);
+}
+
+void showSplash() {
+    constexpr int LogoLeft = (FrameWidth - UniscLogoWidth) / 2;
+    constexpr int LogoTop = 68;
+    constexpr int RowBytes = (UniscLogoWidth + 7) / 8;
+    lcd.fillScreen(COLOR_WHITE);
+    for (int row = 0; row < UniscLogoHeight; ++row) {
+        int start = -1;
+        for (int col = 0; col <= UniscLogoWidth; ++col) {
+            const bool ink = col < UniscLogoWidth &&
+                             (UniscLogo[row * RowBytes + col / 8] & (0x80 >> (col % 8)));
+            if (ink && start < 0) start = col;
+            if (!ink && start >= 0) {
+                lcd.drawFastHLine(LogoLeft + start, LogoTop + row, col - start, UniscBlue);
+                start = -1;
+            }
+        }
+    }
+    lcd.fillRect(0, 154, FrameWidth, FrameHeight - 154, UniscNavy);
+    lcd.fillRect(0, 154, FrameWidth, 4, UniscGold);
+    centerText(177, "Detector de objetos", COLOR_WHITE, 2);
+    centerText(207, "Iniciando a demonstracao", COLOR_WHITE);
+}
 
 void drawLabel(int x, int y, const char* text) {
     const int width = strlen(text) * 6 + 4;
@@ -26,6 +82,126 @@ void drawLabel(int x, int y, const char* text) {
     lcd.print(text);
 }
 
+void panel(const char* title, const char* detail, const char* controls, uint16_t accent = UniscGold) {
+    lcd.fillScreen(MenuBackground);
+    lcd.fillRect(0, 0, FrameWidth, 58, UniscNavy);
+    lcd.fillRect(0, 58, FrameWidth, 4, accent);
+    printText(16, 12, "UNISC", COLOR_WHITE);
+    printText(16, 32, title, COLOR_WHITE, 2);
+    printText(16, 78, detail, UniscNavy);
+    lcd.fillRect(0, 199, FrameWidth, FrameHeight - 199, UniscNavy);
+    printText(16, 216, controls, COLOR_WHITE);
+}
+
+void showMenu() {
+    screen = Screen::Menu;
+    panel("Escolha um modelo", nanoSeen ? "Controle Nano conectado" : "Aguardando controle Nano...",
+          "B1/B2: subir/descer   B2 longo: OK");
+    for (size_t i = 0; i < ModelCount; ++i) {
+        const bool active = i == selected;
+        const int top = 99 + 43 * i;
+        lcd.fillRect(16, top, FrameWidth - 32, 35, active ? UniscBlue : COLOR_WHITE);
+        if (active) lcd.fillRect(16, top, 5, 35, UniscGold);
+        printText(30, top + 10, models[i].name, active ? COLOR_WHITE : UniscNavy, 2);
+    }
+}
+
+void showError(const char* message) {
+    screen = Screen::Error;
+    panel("Falha no detector", message, "B1 longo: voltar", UniscRed);
+    Serial.println(message);
+}
+
+void startDetection() {
+    if (!inferenceComplete) {
+        showError("KPU ocupada. Reinicie se persistir.");
+        return;
+    }
+    const DetectorModel& model = models[selected];
+    panel("Carregando modelo...", model.name, "");
+
+    if (modelReady) {
+        kpu_model_free(&accelerator);
+        modelReady = false;
+    }
+    accelerator = {};
+    if (kpu_load_kmodel(&accelerator, model.weights) != 0) {
+        showError("Falha ao carregar modelo KPU");
+        return;
+    }
+    modelReady = true;
+    uint8_t* output;
+    size_t bytes;
+    if (kpu_get_output(&accelerator, 0, &output, &bytes) != 0 || bytes != outputSize(model)) {
+        showError("Formato de saida incompativel");
+        return;
+    }
+
+    if (!cameraReady) {
+        panel("Iniciando camera...", model.name, "");
+        if (!camera.begin()) {
+            camera.end();
+            showError("Falha na camera OV2640");
+            return;
+        }
+        camera.run(true);
+        cameraReady = true;
+    }
+    screen = Screen::Detection;
+    Serial.printf("Camera e KPU prontas: %s\n", model.name);
+}
+
+void handleControl(const char* line) {
+    const bool hello = strcmp(line, "UNISC HELLO") == 0;
+    const bool up = strcmp(line, "UNISC B1 SHORT") == 0;
+    const bool down = strcmp(line, "UNISC B2 SHORT") == 0;
+    const bool back = strcmp(line, "UNISC B1 LONG") == 0;
+    const bool confirm = strcmp(line, "UNISC B2 LONG") == 0;
+    if (!hello && !up && !down && !back && !confirm) return;
+    if (!nanoSeen) {
+        nanoSeen = true;
+        Serial.println("UART Nano -> K210 confirmada");
+        if (screen == Screen::Menu) showMenu();
+    }
+    if (hello) return;
+    Serial.println(line);
+    if (screen == Screen::Menu) {
+        if (up || down) {
+            selected = (selected + (up ? ModelCount - 1 : 1)) % ModelCount;
+            showMenu();
+        } else if (confirm) {
+            startDetection();
+        }
+    } else if (back) {
+        showMenu();
+    }
+}
+
+void readControl() {
+    static char line[24];
+    static size_t length = 0;
+    static bool overflow = false;
+    while (Serial1.available()) {
+        const int value = Serial1.read();
+        if (value == '\r' || value == '\n') {
+            if (!overflow && length != 0) {
+                line[length] = '\0';
+                handleControl(line);
+            }
+            overflow = false;
+            length = 0;
+        } else if (length < sizeof(line) - 1 && value > 0) {
+            line[length++] = static_cast<char>(value);
+        } else {
+            overflow = true;
+        }
+    }
+}
+
+void inferenceDone(void*) {
+    inferenceComplete = true;
+}
+
 void sendHeartbeat(unsigned long now) {
     if (now - lastHeartbeat < 5000) return;
     lastHeartbeat = now;
@@ -35,54 +211,45 @@ void sendHeartbeat(unsigned long now) {
 
 void setup() {
     Serial.begin(115200);
-    Serial1.begin(115200, 9, 10);
+    Serial1.begin(115200, NanoRxPin, NanoTxPin);
     Serial.println("Detector de objetos UNISC");
     lcd.begin(15000000, COLOR_BLACK);
     lcd.setRotation(0);
-    drawLabel(8, 8, "Iniciando detector...");
-    cameraReady = camera.begin();
-    if (!cameraReady) {
-        drawLabel(8, 8, "Falha na camera OV2640");
-        Serial.println("Falha ao iniciar a camera OV2640");
-        return;
-    }
-
-    camera.run(true);
-    modelReady = accelerator.begin(detector_model) == KPU_ERROR_NONE;
-    Serial.println(modelReady ? "Camera e KPU prontos" : "Falha ao carregar o modelo KPU");
+    sysctl_clock_enable(SYSCTL_CLOCK_AI);
+    showSplash();
+    delay(1800);
+    showMenu();
+    Serial.println("Menu de modelos pronto");
 }
 
 void loop() {
+    readControl();
     sendHeartbeat(millis());
-    if (!cameraReady) {
-        delay(100);
+    if (screen != Screen::Detection) {
+        delay(2);
         return;
     }
     uint8_t* frame = camera.snapshot();
     if (!frame) return;
 
     Detection detections[MaxDetections];
-    size_t count = 0;
-    if (modelReady) {
-        const unsigned long started = millis();
-        if (accelerator.forward(camera.getRGB888(), 4) == KPU_ERROR_NONE) {
-            while (!accelerator.isForwardOk() && millis() - started < 1000) {
-                delay(1);
-            }
-            if (accelerator.isForwardOk()) {
-                uint8_t* output = nullptr;
-                size_t bytes = 0;
-                accelerator.getResult(&output, &bytes);
-                count = decodeDetections(reinterpret_cast<const float*>(output), bytes, detections);
-            } else {
-                modelReady = false;
-                Serial.println("Tempo limite da inferencia KPU");
-            }
-        } else {
-            modelReady = false;
-            Serial.println("Falha ao executar o modelo KPU");
-        }
+    const DetectorModel& model = models[selected];
+    inferenceComplete = false;
+    const unsigned long started = millis();
+    if (kpu_run_kmodel(&accelerator, camera.getRGB888(), DMAC_CHANNEL4, inferenceDone, nullptr) != 0) {
+        inferenceComplete = true;
+        showError("Falha ao executar modelo KPU");
+        return;
     }
+    while (!inferenceComplete && millis() - started < 1000) delay(1);
+    if (!inferenceComplete) {
+        showError("Tempo limite da inferencia KPU");
+        return;
+    }
+    uint8_t* output = nullptr;
+    size_t bytes = 0;
+    kpu_get_output(&accelerator, 0, &output, &bytes);
+    const size_t count = decodeDetections(model, reinterpret_cast<const float*>(output), bytes, detections);
 
     lcd.drawImage(0, 0, FrameWidth, FrameHeight, reinterpret_cast<uint16_t*>(frame));
     for (size_t index = 0; index < count; ++index) {
@@ -90,22 +257,21 @@ void loop() {
         const int percent = static_cast<int>(detection.confidence * 100 + 0.5f);
         lcd.drawRect(detection.x, detection.y, detection.width, detection.height, COLOR_GREEN);
         char label[32];
-        snprintf(label, sizeof(label), "%s %d%%", labels[detection.category], percent);
+        snprintf(label, sizeof(label), "%s %d%%", model.labels[detection.category], percent);
         drawLabel(detection.x, detection.y >= 10 ? detection.y - 10 : detection.y + 1, label);
     }
-    if (!modelReady) drawLabel(8, 8, "IA indisponivel");
+    drawLabel(0, FrameHeight - 10, "B1 longo: voltar");
 
     const unsigned long now = millis();
     if (now - lastReport >= 1000) {
         lastReport = now;
-        Serial.printf("Quadro OV2640 | KPU %s | Objetos: %u\n", modelReady ? "ativa" : "inativa",
-                      static_cast<unsigned int>(count));
+        Serial.printf("OV2640 | %s | Deteccoes: %u\n", model.name, static_cast<unsigned int>(count));
         if (count > 0) {
             const Detection& best = detections[0];
             const int percent = static_cast<int>(best.confidence * 100 + 0.5f);
-            Serial.printf("%s (%d%%)\n", labels[best.category], percent);
+            Serial.printf("%s (%d%%)\n", model.labels[best.category], percent);
             Serial1.printf("{\"type\":\"detection\",\"label\":\"%s\",\"confidence\":%d}\n",
-                           labels[best.category], percent);
+                           model.labels[best.category], percent);
         }
     }
 }
