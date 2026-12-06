@@ -1,8 +1,10 @@
 #include <Arduino.h>
 #include <Sipeed_OV2640.h>
 #include <Sipeed_ST7789.h>
+#include <lcd.h>
 #include "detector.h"
 #include "unisc_logo.h"
+#include "wifi_setup.h"
 
 extern "C" {
 #include "kpu.h"
@@ -13,19 +15,30 @@ namespace {
 SPIClass lcdSpi(SPI0);
 Sipeed_ST7789 lcd(FrameWidth, FrameHeight, lcdSpi);
 Sipeed_OV2640 camera(FRAMESIZE_QVGA, PIXFORMAT_RGB565);
-enum class Screen { Menu, Detection, Error };
+enum class Screen { Home, Models, WifiMenu, Detection, Preview, Captured, Error, Wifi };
+enum class HomeItem { Models, Wifi, Preview };
 constexpr size_t ModelCount = sizeof(models) / sizeof(models[0]);
+const char* const HomeItems[] = {"Selecionar modelos", "Conectar Wi-Fi", "Camera ao vivo"};
+constexpr size_t HomeCount = sizeof(HomeItems) / sizeof(HomeItems[0]);
 constexpr uint8_t NanoRxPin = 9;
 constexpr uint8_t NanoTxPin = 10;
+constexpr size_t FramePixels = FrameWidth * FrameHeight;
 kpu_model_context_t accelerator{};
 volatile bool inferenceComplete = true;
-Screen screen = Screen::Menu;
-size_t selected = 0;
+Screen screen = Screen::Home;
+Screen captureReturn = Screen::Home;
+size_t selectedHome = 0;
+size_t selectedModel = 0;
+size_t selectedWifi = 0;
 bool cameraReady = false;
+unsigned long cameraStartedAt = 0;
 bool modelReady = false;
 bool nanoSeen = false;
 unsigned long lastReport = 0;
 unsigned long lastHeartbeat = 0;
+const uint16_t* webFrame = nullptr;
+wifiSetup::Preview shownPreview = wifiSetup::Preview::Inactive;
+constexpr unsigned long ExposureWarmupMs = 400;
 
 constexpr uint16_t rgb565(uint32_t rgb) {
     return ((rgb & 0xf80000) >> 8) | ((rgb & 0x00fc00) >> 5) | ((rgb & 0x0000f8) >> 3);
@@ -93,16 +106,54 @@ void panel(const char* title, const char* detail, const char* controls, uint16_t
     printText(16, 216, controls, COLOR_WHITE);
 }
 
-void showMenu() {
-    screen = Screen::Menu;
-    panel("Escolha um modelo", nanoSeen ? "Controle Nano conectado" : "Aguardando controle Nano...",
-          "B1/B2: subir/descer   B2 longo: OK");
-    for (size_t i = 0; i < ModelCount; ++i) {
-        const bool active = i == selected;
-        const int top = 99 + 43 * i;
-        lcd.fillRect(16, top, FrameWidth - 32, 35, active ? UniscBlue : COLOR_WHITE);
-        if (active) lcd.fillRect(16, top, 5, 35, UniscGold);
-        printText(30, top + 10, models[i].name, active ? COLOR_WHITE : UniscNavy, 2);
+void showMenu(Screen menu = Screen::Home) {
+    screen = menu;
+    const bool home = menu == Screen::Home;
+    const bool wifiMenu = menu == Screen::WifiMenu;
+    const bool connected = wifiSetup::state() == wifiSetup::State::Connected;
+    char detail[48];
+    const char* control = nanoSeen ? "Nano conectado" : "Aguardando Nano...";
+    if (connected) {
+        snprintf(detail, sizeof(detail), "%s  |  IP %s", control, wifiSetup::address());
+    } else if (wifiMenu) {
+        snprintf(detail, sizeof(detail), "Wi-Fi desconectado");
+    } else {
+        snprintf(detail, sizeof(detail), "%s", control);
+    }
+    panel(home ? "Menu inicial" : wifiMenu ? "Conectar Wi-Fi" : "Selecionar modelos", detail,
+          home ? "B1/B2: subir/descer   B2 longo: OK" : "B1 longo: voltar   B2 longo: OK");
+    const size_t count = home ? HomeCount : wifiMenu ? 2 : ModelCount;
+    const size_t selection = home ? selectedHome : wifiMenu ? selectedWifi : selectedModel;
+    const char* wifiItems[] = {"Configurar rede", connected ? "Desconectar Wi-Fi" : "Reconectar rede salva"};
+    for (size_t i = 0; i < count; ++i) {
+        const bool active = i == selection;
+        const int top = 96 + 34 * i;
+        lcd.fillRect(16, top, FrameWidth - 32, 30, active ? UniscBlue : COLOR_WHITE);
+        if (active) lcd.fillRect(16, top, 5, 30, UniscGold);
+        printText(30, top + 7, home ? HomeItems[i] : wifiMenu ? wifiItems[i] : models[i].name,
+                  active ? COLOR_WHITE : UniscNavy, 2);
+    }
+}
+
+void showWifi() {
+    using wifiSetup::State;
+    const State state = wifiSetup::state();
+    if (state == State::Connecting) {
+        panel("Conectando Wi-Fi", wifiSetup::message(), "");
+    } else if (state == State::Portal) {
+        panel("Configurar Wi-Fi", wifiSetup::message(), "B1 longo: cancelar");
+        char password[32];
+        snprintf(password, sizeof(password), "Senha: %s", wifiSetup::password());
+        printText(16, 105, "Rede: UNISC-Detector", UniscNavy, 2);
+        printText(16, 136, password, UniscNavy, 2);
+        printText(16, 169, "http://192.168.4.1", UniscNavy, 2);
+    } else if (state == State::Connected) {
+        panel("Wi-Fi conectado", wifiSetup::message(), "B1 longo: voltar");
+        printText(16, 114, wifiSetup::address(), UniscNavy, 2);
+    } else if (state == State::Disconnected) {
+        panel("Wi-Fi desligado", "Rede salva preservada", "B1 longo: voltar");
+    } else {
+        panel("Configurar Wi-Fi", wifiSetup::message(), "B1 longo: voltar", UniscRed);
     }
 }
 
@@ -112,12 +163,105 @@ void showError(const char* message) {
     Serial.println(message);
 }
 
+bool ensureCamera() {
+    if (cameraReady) return true;
+    if (!camera.begin()) {
+        camera.end();
+        return false;
+    }
+    camera.run(true);
+    cameraReady = true;
+    cameraStartedAt = millis();
+    return true;
+}
+
+uint16_t* cameraRgb565(uint8_t* frame) {
+    const uint8_t* red = camera.getRGB888();
+    const uint8_t* green = red + FramePixels;
+    const uint8_t* blue = green + FramePixels;
+    auto* pixels = reinterpret_cast<uint16_t*>(frame);
+    for (size_t i = 0; i < FramePixels; ++i) {
+        pixels[i] = ((red[i] & 0xf8) << 8) | ((green[i] & 0xfc) << 3) | (blue[i] >> 3);
+    }
+    return pixels;
+}
+
+void drawCameraFrame(const uint16_t* pixels) {
+    static uint32_t spiWords[FramePixels / 2];
+    for (size_t i = 0; i < FramePixels; i += 2) {
+        // Same RGB565 byte order as the ST7789 driver's solid-color fills.
+        spiWords[i / 2] = (static_cast<uint32_t>(pixels[i]) << 16) | pixels[i + 1];
+    }
+    lcd_set_area(0, 0, FrameWidth - 1, FrameHeight - 1);
+    tft_write_word(spiWords, FramePixels / 2);
+}
+
+const uint16_t* capturePhoto() {
+    if (!inferenceComplete || !ensureCamera()) return nullptr;
+    if (webFrame && shownPreview == wifiSetup::preview() && shownPreview != wifiSetup::Preview::Inactive) {
+        return webFrame;
+    }
+    while (millis() - cameraStartedAt < ExposureWarmupMs) {
+        if (!camera.snapshot()) return nullptr;
+    }
+    uint8_t* frame = camera.snapshot();
+    if (!frame) return nullptr;
+
+    const uint16_t* photo = cameraRgb565(frame);
+    if (wifiSetup::preview() != wifiSetup::Preview::Inactive) {
+        webFrame = photo;
+        drawCameraFrame(photo);
+        return photo;
+    }
+    if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu ||
+        screen == Screen::Captured || screen == Screen::Wifi) {
+        if (screen != Screen::Captured) captureReturn = screen;
+        screen = Screen::Captured;
+        drawCameraFrame(photo);
+        drawLabel(0, FrameHeight - 10, "Foto capturada | B1 longo: voltar");
+        Serial.println("LCD: foto capturada");
+    }
+    return photo;
+}
+
+bool updateWebPreview() {
+    using wifiSetup::Preview;
+    const Preview mode = wifiSetup::preview();
+    if (mode != shownPreview) {
+        shownPreview = mode;
+        if (mode == Preview::Inactive) {
+            webFrame = nullptr;
+            if (screen == Screen::Wifi) showWifi();
+            if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
+        } else if (mode == Preview::Frozen) {
+            drawLabel(0, FrameHeight - 10, "Foto congelada | B1 longo: sair");
+            Serial.println("LCD: quadro da previa congelado");
+        } else {
+            webFrame = nullptr;
+            if (screen == Screen::Captured || screen == Screen::Error) screen = Screen::Home;
+            panel("Camera ao vivo", "Preparando previa do navegador...", "B1 longo: sair");
+            Serial.println("LCD: previa web ao vivo");
+        }
+    }
+    if (mode == Preview::Inactive) return false;
+    if (mode == Preview::Live && inferenceComplete && ensureCamera()) {
+        uint8_t* frame = camera.snapshot();
+        if (!frame) webFrame = nullptr;
+        if (frame && millis() - cameraStartedAt >= ExposureWarmupMs) {
+            webFrame = cameraRgb565(frame);
+            drawCameraFrame(webFrame);
+            drawLabel(0, FrameHeight - 10, "Previa web ao vivo | B1 longo: sair");
+        }
+    }
+    return true;
+}
+
 void startDetection() {
     if (!inferenceComplete) {
         showError("KPU ocupada. Reinicie se persistir.");
         return;
     }
-    const DetectorModel& model = models[selected];
+    const DetectorModel& model = models[selectedModel];
     panel("Carregando modelo...", model.name, "");
 
     if (modelReady) {
@@ -139,13 +283,10 @@ void startDetection() {
 
     if (!cameraReady) {
         panel("Iniciando camera...", model.name, "");
-        if (!camera.begin()) {
-            camera.end();
+        if (!ensureCamera()) {
             showError("Falha na camera OV2640");
             return;
         }
-        camera.run(true);
-        cameraReady = true;
     }
     screen = Screen::Detection;
     Serial.printf("Camera e KPU prontas: %s\n", model.name);
@@ -161,19 +302,72 @@ void handleControl(const char* line) {
     if (!nanoSeen) {
         nanoSeen = true;
         Serial.println("UART Nano -> K210 confirmada");
-        if (screen == Screen::Menu) showMenu();
+        if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
     }
     if (hello) return;
     Serial.println(line);
-    if (screen == Screen::Menu) {
+    if (wifiSetup::preview() != wifiSetup::Preview::Inactive) {
+        if (back) wifiSetup::endPreview();
+        return;
+    }
+    if (screen == Screen::WifiMenu) {
         if (up || down) {
-            selected = (selected + (up ? ModelCount - 1 : 1)) % ModelCount;
-            showMenu();
+            selectedWifi = 1 - selectedWifi;
+            showMenu(Screen::WifiMenu);
         } else if (confirm) {
-            startDetection();
+            screen = Screen::Wifi;
+            if (selectedWifi == 0) {
+                panel("Configurar Wi-Fi", "Iniciando portal...", "");
+                wifiSetup::open();
+            } else if (wifiSetup::state() == wifiSetup::State::Connected) {
+                wifiSetup::disconnect();
+            } else {
+                panel("Conectando Wi-Fi", "Procurando a rede salva...", "B1 longo: cancelar");
+                wifiSetup::reconnect();
+            }
+            showWifi();
+        } else if (back) {
+            showMenu();
+        }
+        return;
+    }
+    if (screen == Screen::Home || screen == Screen::Models) {
+        const bool home = screen == Screen::Home;
+        if (up || down) {
+            const size_t count = home ? HomeCount : ModelCount;
+            size_t& selected = home ? selectedHome : selectedModel;
+            selected = (selected + (up ? count - 1 : 1)) % count;
+            showMenu(screen);
+        } else if (confirm) {
+            if (!home) {
+                startDetection();
+            } else if (selectedHome == static_cast<size_t>(HomeItem::Models)) {
+                showMenu(Screen::Models);
+            } else if (selectedHome == static_cast<size_t>(HomeItem::Wifi)) {
+                selectedWifi = 0;
+                showMenu(Screen::WifiMenu);
+            } else if (ensureCamera()) {
+                screen = Screen::Preview;
+            } else {
+                showError("Falha na camera OV2640");
+            }
+        } else if (back && !home) {
+            showMenu();
         }
     } else if (back) {
-        showMenu();
+        if (screen == Screen::Wifi) {
+            wifiSetup::close();
+            showMenu(Screen::WifiMenu);
+        } else if (screen == Screen::Detection) {
+            showMenu(Screen::Models);
+        } else if (screen == Screen::Captured && captureReturn == Screen::Wifi) {
+            screen = Screen::Wifi;
+            showWifi();
+        } else if (screen == Screen::Captured) {
+            showMenu(captureReturn);
+        } else {
+            showMenu();
+        }
     }
 }
 
@@ -220,11 +414,31 @@ void setup() {
     delay(1800);
     showMenu();
     Serial.println("Menu de modelos pronto");
+    wifiSetup::restore();
+    if (wifiSetup::state() == wifiSetup::State::Connected) showMenu();
 }
 
 void loop() {
     readControl();
     sendHeartbeat(millis());
+    const auto previous = wifiSetup::state();
+    wifiSetup::poll(capturePhoto);
+    if (previous != wifiSetup::state()) {
+        if (screen == Screen::Wifi) showWifi();
+        if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
+    }
+    if (updateWebPreview()) {
+        delay(2);
+        return;
+    }
+    if (screen == Screen::Preview) {
+        uint8_t* frame = camera.snapshot();
+        if (frame) {
+            drawCameraFrame(cameraRgb565(frame));
+            drawLabel(0, FrameHeight - 10, "Camera ao vivo | B1 longo: voltar");
+        }
+        return;
+    }
     if (screen != Screen::Detection) {
         delay(2);
         return;
@@ -233,7 +447,7 @@ void loop() {
     if (!frame) return;
 
     Detection detections[MaxDetections];
-    const DetectorModel& model = models[selected];
+    const DetectorModel& model = models[selectedModel];
     inferenceComplete = false;
     const unsigned long started = millis();
     if (kpu_run_kmodel(&accelerator, camera.getRGB888(), DMAC_CHANNEL4, inferenceDone, nullptr) != 0) {
@@ -251,7 +465,7 @@ void loop() {
     kpu_get_output(&accelerator, 0, &output, &bytes);
     const size_t count = decodeDetections(model, reinterpret_cast<const float*>(output), bytes, detections);
 
-    lcd.drawImage(0, 0, FrameWidth, FrameHeight, reinterpret_cast<uint16_t*>(frame));
+    drawCameraFrame(cameraRgb565(frame));
     for (size_t index = 0; index < count; ++index) {
         const Detection& detection = detections[index];
         const int percent = static_cast<int>(detection.confidence * 100 + 0.5f);

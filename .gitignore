@@ -8,6 +8,7 @@
 __pycache__/
 *.py[cod]
 /.venv/
+/ferramenta_treino/.data/
 
 # Arquivos temporários de edição, logs e metadados do sistema
 ~$*

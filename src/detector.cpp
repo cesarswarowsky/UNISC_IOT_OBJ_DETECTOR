@@ -1,6 +1,6 @@
 #include "detector.h"
 
-#include <algorithm>
+#include <algoriwthm>
 #include <cmath>
 
 extern "C" const unsigned char detector_model[], face_model[];

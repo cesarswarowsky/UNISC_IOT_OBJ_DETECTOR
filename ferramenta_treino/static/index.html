@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coleta de imagens · Detector UNISC</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="heading">
+      <p>Detector UNISC</p>
+      <h1>Coleta de imagens</h1>
+    </div>
+    <div class="header-actions">
+      <a class="jump-link" href="#training">Treinar modelo</a>
+      <button id="export" class="export" disabled>Exportar conjunto VOC</button>
+    </div>
+  </header>
+  <main>
+    <section class="device" aria-label="Conexão com o Sipeed">
+      <form id="connect-form">
+        <label for="device-ip">IP do Sipeed</label>
+        <div class="field-row">
+          <input id="device-ip" type="text" maxlength="15" placeholder="192.168.101.64" required spellcheck="false">
+          <button id="connect" type="submit">Ativar prévia</button>
+        </div>
+      </form>
+      <p id="device-status" role="status">Informe o IP exibido no LCD do kit.</p>
+    </section>
+    <div class="workspace">
+      <aside class="panel library" aria-labelledby="photos-title">
+        <h2 id="photos-title">Fotos</h2>
+        <p id="photo-count" class="muted"></p>
+        <div id="photos" class="photo-list"></div>
+      </aside>
+      <section class="studio" aria-labelledby="studio-title">
+        <div class="studio-top">
+          <div>
+            <h2 id="studio-title">Imagem</h2>
+            <p id="photo-detail" class="muted">320 × 240 pixels</p>
+          </div>
+          <button id="capture" disabled>Capturar foto</button>
+        </div>
+        <div class="stage">
+          <p id="placeholder">Ative a prévia no kit e capture uma foto.</p>
+          <canvas id="canvas" width="320" height="240" aria-label="Foto para desenhar caixas" hidden></canvas>
+        </div>
+        <div class="studio-bottom">
+          <p id="work-status" role="status"></p>
+          <button id="save" class="secondary" disabled>Salvar anotações</button>
+        </div>
+      </section>
+      <aside class="panel annotation" aria-labelledby="classes-title">
+        <h2 id="classes-title">Classes</h2>
+        <ul id="class-counts" class="counts"></ul>
+        <form id="add-class">
+          <label for="class-name">Nova classe</label>
+          <div class="field-row">
+            <input id="class-name" maxlength="32" placeholder="Ex. Mouse" required>
+            <button type="submit" class="secondary">Adicionar</button>
+          </div>
+        </form>
+        <hr>
+        <label for="box-class">Classe da próxima caixa</label>
+        <select id="box-class"></select>
+        <p class="muted instruction">Escolha a classe e arraste sobre a foto para marcar o objeto.</p>
+        <h2>Caixas na foto</h2>
+        <ul id="boxes" class="boxes"></ul>
+      </aside>
+    </div>
+    <section id="training" class="panel training" aria-labelledby="training-title">
+      <div class="training-top">
+        <div>
+          <h2 id="training-title">Treinar modelo para o K210</h2>
+          <p id="training-readiness" class="muted"></p>
+        </div>
+        <form id="train-form">
+          <label for="epochs">Épocas</label>
+          <div class="field-row">
+            <input id="epochs" type="number" min="1" max="100" value="40" required>
+            <button id="train-start" type="submit" disabled>Iniciar treinamento</button>
+          </div>
+        </form>
+      </div>
+      <p id="training-feedback" role="status" hidden></p>
+      <div id="training-state" hidden>
+        <p id="training-status" role="status"></p>
+        <div class="progress-row">
+          <progress id="training-progress" max="100" value="0" aria-label="Progresso do treinamento"></progress>
+          <span id="training-percent"></span>
+          <button id="train-cancel" type="button" class="secondary" hidden>Cancelar</button>
+        </div>
+        <div id="training-files" class="training-files" hidden>
+          <a id="download-package" hidden>Baixar pacote K210</a>
+          <a id="download-model" hidden>Baixar .kmodel</a>
+          <a id="download-log">Baixar log</a>
+        </div>
+        <details>
+          <summary>Log do treinamento</summary>
+          <pre id="training-log"></pre>
+        </details>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
