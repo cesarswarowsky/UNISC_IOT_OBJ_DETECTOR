@@ -163,6 +163,9 @@ bool validHeader(const Entry& entry, const void* data, size_t length) {
 }
 
 void initialize() {
+    catalog = {};
+    activeCopy = 0;
+    disarm();
     spi_init(Spi, SPI_WORK_MODE_0, SPI_FF_STANDARD, 8, 0);
     spi_set_clk_rate(Spi, 10000000);
     constexpr uint8_t identify = 0x9F;
