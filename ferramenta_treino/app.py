@@ -3,19 +3,16 @@
 import argparse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import ipaddress
 import json
 from pathlib import Path
 import re
 import shutil
-from threading import Lock
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from dataset import BMP_LENGTH, Dataset
-from model_install import MAX_PACKAGE, InstallPlan, validate_code
+from dataset import Dataset
+from model_install import MAX_PACKAGE, ModelService
+from sipeed import DeviceError, SipeedHttp, private_ip
 from training import Training, TrainingError
 
 ROOT = Path(__file__).resolve().parent
@@ -26,66 +23,17 @@ STATIC = {
     "/model-install.js": ("model-install.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
-DEVICE_PATHS = {
-    "/api/device/start": ("/preview/start", "POST"),
-    "/api/device/ping": ("/preview/ping", "POST"),
-    "/api/device/capture": ("/captura", "GET"),
-}
 PHOTO_PATH = re.compile(r"/api/photos/([a-f0-9]{32})(/image)?")
 TRAINING_FILE = re.compile(r"/api/training/([a-f0-9]{32})/(model|package|log)")
-LOCAL_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-
-
-class DeviceError(Exception):
-    pass
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def private_ip(value):
-    try:
-        address = ipaddress.IPv4Address(value.strip())
-    except (AttributeError, ValueError) as error:
-        raise ValueError("Digite somente o endereço IPv4 do Sipeed mostrado no LCD.") from error
-    if not any(address in network for network in LOCAL_NETWORKS):
-        raise ValueError("Use um endereço IPv4 da rede local.")
-    return str(address)
-
-
-def device_request(address, path, method, data=None):
-    opener = build_opener(ProxyHandler({}), NoRedirect())
-    timeout = 65 if path == "/captura" else 6
-    request = Request(f"http://{address}{path}", data=data, method=method)
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            if path == "/captura" and response.headers.get_content_type() != "image/bmp":
-                raise DeviceError("O endereço não retornou uma foto do detector.")
-            return response.read(BMP_LENGTH + 1 if path == "/captura" else 4096)
-    except HTTPError as error:
-        error.close()
-        if error.code == 409 and path == "/preview/ping":
-            raise DeviceError("A prévia terminou. Clique em Voltar ao vivo.") from error
-        if error.code == 409 and path.startswith("/models/"):
-            raise DeviceError("O Sipeed recusou a operação. Abra Gerenciar via Wi-Fi no LCD, confira o código e atualize a lista.") from error
-        if error.code == 503 and path.startswith("/models"):
-            raise DeviceError("A memória de modelos está indisponível no Sipeed.") from error
-        if error.code == 503:
-            raise DeviceError("O Sipeed está ocupado ou a câmera está indisponível.") from error
-        raise DeviceError(f"O Sipeed respondeu com HTTP {error.code}. Confira o IP e o firmware.") from error
-    except (URLError, OSError) as error:
-        raise DeviceError("O Sipeed não respondeu. Confira o IP e se o PC está na mesma rede.") from error
 
 
 class CollectorServer(ThreadingHTTPServer):
-    def __init__(self, port, dataset):
+    def __init__(self, port, dataset, device=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.dataset = dataset
         self.training = Training(dataset)
-        self.device_lock = Lock()
-        self.install_plan = None
+        self.device = SipeedHttp() if device is None else device
+        self.models = ModelService(self.device)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -132,37 +80,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/zip" or not 0 < length <= MAX_PACKAGE:
             raise ValueError("Selecione um pacote ZIP de até 8 MiB.")
         fields = parse_qs(query)
-        address = private_ip(fields.get("ip", [""])[0])
+        address = fields.get("ip", [""])[0]
         name = fields.get("name", [""])[0]
         contents = self.rfile.read(length)
-        with self.server.device_lock:
-            plan = InstallPlan(device_request, address, name, contents)
-            self.server.install_plan = plan
-        self.send_json(plan.summary())
+        self.send_json(self.server.models.prepare(address, name, contents))
 
     def run_install(self, payload):
-        with self.server.device_lock:
-            plan = self.server.install_plan
-            if plan is None or plan.id != payload.get("id"):
-                raise ValueError("Consulte o espaço novamente.")
-            code, replace = payload.get("code"), payload.get("replace")
-            plan.validate_selection(code, replace)
-            self.server.install_plan = None
+        def start_stream():
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
 
-            def write_update(event):
-                self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
-                self.wfile.flush()
+        def write_update(event):
+            self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
 
-            try:
-                plan.send(device_request, code, replace, lambda done: write_update({"sent": done}))
-            except DeviceError as error:
-                write_update({"error": str(error)})
-            else:
-                write_update({"done": True, "name": plan.name})
+        try:
+            name = self.server.models.install(payload.get("id"), payload.get("code"),
+                                              payload.get("replace"), start_stream,
+                                              lambda done: write_update({"sent": done}))
+        except DeviceError as error:
+            write_update({"error": str(error)})
+        else:
+            write_update({"done": True, "name": name})
 
     def do_GET(self):
         if not self.check_host():
@@ -226,32 +167,22 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = self.read_json()
             matched = PHOTO_PATH.fullmatch(self.path)
-            if self.path in DEVICE_PATHS:
-                address = private_ip(payload.get("ip"))
-                route, method = DEVICE_PATHS[self.path]
-                with self.server.device_lock:
-                    response = device_request(address, route, method)
-                if route == "/captura":
-                    self.send_json({"id": dataset.add_photo(response)}, HTTPStatus.CREATED)
-                else:
-                    self.send_json({"ok": True})
+            if self.path == "/api/device/start":
+                self.server.device.start_preview(private_ip(payload.get("ip")))
+                self.send_json({"ok": True})
+            elif self.path == "/api/device/ping":
+                self.server.device.ping_preview(private_ip(payload.get("ip")))
+                self.send_json({"ok": True})
+            elif self.path == "/api/device/capture":
+                response = self.server.device.capture(private_ip(payload.get("ip")))
+                self.send_json({"id": dataset.add_photo(response)}, HTTPStatus.CREATED)
             elif self.path == "/api/models/install":
                 self.run_install(payload)
             elif self.path == "/api/models/catalog":
-                address = private_ip(payload.get("ip"))
-                with self.server.device_lock:
-                    catalog = json.loads(device_request(address, "/models", "GET"))
-                self.send_json(catalog)
+                self.send_json(self.server.models.catalog(payload.get("ip")))
             elif self.path == "/api/models/delete":
-                address = private_ip(payload.get("ip"))
-                identifier, revision, code = payload.get("id"), payload.get("generation"), payload.get("code")
-                validate_code(code)
-                if (type(identifier) is not int or not 0 <= identifier < 4 or
-                        type(revision) is not int or not 0 <= revision <= 0xffffffff):
-                    raise ValueError("Atualize a lista e selecione um modelo instalado.")
-                with self.server.device_lock:
-                    device_request(address, f"/models/delete/{identifier}/{revision}/{code}", "POST", b"")
-                    self.server.install_plan = None
+                self.server.models.delete(payload.get("ip"), payload.get("id"),
+                                          payload.get("generation"), payload.get("code"))
                 self.send_json({"ok": True})
             elif self.path == "/api/classes":
                 self.send_json(dataset.add_class(payload.get("name")), HTTPStatus.CREATED)

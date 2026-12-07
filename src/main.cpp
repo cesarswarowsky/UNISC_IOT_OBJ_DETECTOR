@@ -4,6 +4,7 @@
 #include <lcd.h>
 #include "detector.h"
 #include "model_store.h"
+#include "navigation.h"
 #include "unisc_logo.h"
 #include "wifi_setup.h"
 
@@ -16,20 +17,18 @@ namespace {
 SPIClass lcdSpi(SPI0);
 Sipeed_ST7789 lcd(FrameWidth, FrameHeight, lcdSpi);
 Sipeed_OV2640 camera(FRAMESIZE_QVGA, PIXFORMAT_RGB565);
-enum class Screen { Home, Models, Install, WifiMenu, Detection, Preview, Captured, Error, Wifi };
-enum class HomeItem { Models, Wifi, Preview };
+using navigation::Action;
+using navigation::Button;
+using navigation::Screen;
 const char* const HomeItems[] = {"Selecionar modelos", "Conectar Wi-Fi", "Camera ao vivo"};
 constexpr size_t HomeCount = sizeof(HomeItems) / sizeof(HomeItems[0]);
+static_assert(HomeCount == static_cast<size_t>(navigation::HomeItem::Count), "Home menu items");
 constexpr uint8_t NanoRxPin = 9;
 constexpr uint8_t NanoTxPin = 10;
 constexpr size_t FramePixels = FrameWidth * FrameHeight;
 kpu_model_context_t accelerator{};
 volatile bool inferenceComplete = true;
-Screen screen = Screen::Home;
-Screen captureReturn = Screen::Home;
-size_t selectedHome = 0;
-size_t selectedModel = 0;
-size_t selectedWifi = 0;
+navigation::State menuState;
 bool cameraReady = false;
 unsigned long cameraStartedAt = 0;
 bool modelReady = false;
@@ -127,7 +126,7 @@ void panel(const char* title, const char* detail, const char* controls, uint16_t
 }
 
 void showMenu(Screen menu = Screen::Home) {
-    screen = menu;
+    menuState.screen = menu;
     const bool home = menu == Screen::Home;
     const bool wifiMenu = menu == Screen::WifiMenu;
     const bool connected = wifiSetup::state() == wifiSetup::State::Connected;
@@ -143,7 +142,7 @@ void showMenu(Screen menu = Screen::Home) {
     panel(home ? "Menu inicial" : wifiMenu ? "Conectar Wi-Fi" : "Selecionar modelos", detail,
           home ? "B1/B2: subir/descer   B2 longo: OK" : "B1 longo: voltar   B2 longo: OK");
     const size_t count = home ? HomeCount : wifiMenu ? 2 : installMenuIndex() + 1;
-    const size_t selection = home ? selectedHome : wifiMenu ? selectedWifi : selectedModel;
+    const size_t selection = menuState.selection(menu);
     const char* wifiItems[] = {"Configurar rede", connected ? "Desconectar Wi-Fi" : "Reconectar rede salva"};
     const size_t first = selection > 2 ? selection - 2 : 0;
     for (size_t i = first; i < count && i < first + 3; ++i) {
@@ -187,7 +186,7 @@ void showWifi() {
 }
 
 void showError(const char* message) {
-    screen = Screen::Error;
+    menuState.screen = Screen::Error;
     panel("Falha no detector", message, "B1 longo: voltar", UniscRed);
     Serial.println(message);
 }
@@ -261,10 +260,10 @@ const uint16_t* capturePhoto() {
         drawCameraFrame(photo);
         return photo;
     }
-    if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu ||
-        screen == Screen::Captured || screen == Screen::Wifi) {
-        if (screen != Screen::Captured) captureReturn = screen;
-        screen = Screen::Captured;
+    if (menuState.screen == Screen::Home || menuState.screen == Screen::Models || menuState.screen == Screen::WifiMenu ||
+        menuState.screen == Screen::Captured || menuState.screen == Screen::Wifi) {
+        if (menuState.screen != Screen::Captured) menuState.captureReturn = menuState.screen;
+        menuState.screen = Screen::Captured;
         drawCameraFrame(photo);
         drawLabel(0, FrameHeight - 10, "Foto capturada | B1 longo: voltar");
         Serial.println("LCD: foto capturada");
@@ -279,14 +278,14 @@ bool updateWebPreview() {
         shownPreview = mode;
         if (mode == Preview::Inactive) {
             webFrame = nullptr;
-            if (screen == Screen::Wifi) showWifi();
-            if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
+            if (menuState.screen == Screen::Wifi) showWifi();
+            if (menuState.screen == Screen::Home || menuState.screen == Screen::Models || menuState.screen == Screen::WifiMenu) showMenu(menuState.screen);
         } else if (mode == Preview::Frozen) {
             drawLabel(0, FrameHeight - 10, "Foto congelada | B1 longo: sair");
             Serial.println("LCD: quadro da previa congelado");
         } else {
             webFrame = nullptr;
-            if (screen == Screen::Captured || screen == Screen::Error) screen = Screen::Home;
+            if (menuState.screen == Screen::Captured || menuState.screen == Screen::Error) menuState.screen = Screen::Home;
             panel("Camera ao vivo", "Preparando previa do navegador...", "B1 longo: sair");
             Serial.println("LCD: previa web ao vivo");
         }
@@ -316,10 +315,10 @@ void startDetection() {
     free(installedWeights);
     installedWeights = nullptr;
     accelerator = {};
-    if (selectedModel < ModelCount) {
-        activeModel = &models[selectedModel];
+    if (menuState.selectedModel < ModelCount) {
+        activeModel = &models[menuState.selectedModel];
     } else {
-        const auto* entry = installedAt(selectedModel - ModelCount);
+        const auto* entry = installedAt(menuState.selectedModel - ModelCount);
         if (!entry) return;
         panel("Carregando modelo...", entry->name, "");
         installedWeights = modelStore::load(*entry);
@@ -353,107 +352,89 @@ void startDetection() {
             return;
         }
     }
-    screen = Screen::Detection;
+    menuState.screen = Screen::Detection;
     Serial.printf("Camera e KPU prontas: %s\n", model.name);
+}
+
+void openModelManager() {
+    if (!modelStore::available()) {
+        showError("Flash de modelos indisponivel");
+        return;
+    }
+    if (wifiSetup::state() != wifiSetup::State::Connected) {
+        showError("Conecte o Wi-Fi primeiro");
+        return;
+    }
+    menuState.screen = Screen::Install;
+    randomSeed(micros());
+    const char* code = modelStore::arm();
+    panel("Gerenciar modelos", "Informe o codigo na ferramenta", "B1 longo: cancelar");
+    printText(16, 110, code, UniscNavy, 3);
+    printText(16, 160, wifiSetup::address(), UniscNavy, 2);
+}
+
+void applyNavigation(const navigation::Decision& decision) {
+    switch (decision.action) {
+    case Action::None: break;
+    case Action::ShowMenu: showMenu(decision.menu); break;
+    case Action::EndWebPreview: wifiSetup::endPreview(); break;
+    case Action::CancelInstall:
+        modelStore::disarm();
+        showMenu(Screen::Models);
+        break;
+    case Action::OpenInstall: openModelManager(); break;
+    case Action::ConfigureWifi:
+        menuState.screen = Screen::Wifi;
+        panel("Configurar Wi-Fi", "Iniciando portal...", "");
+        wifiSetup::open();
+        showWifi();
+        break;
+    case Action::ChangeWifiConnection:
+        menuState.screen = Screen::Wifi;
+        if (wifiSetup::state() == wifiSetup::State::Connected) {
+            wifiSetup::disconnect();
+        } else {
+            panel("Conectando Wi-Fi", "Procurando a rede salva...", "B1 longo: cancelar");
+            wifiSetup::reconnect();
+        }
+        showWifi();
+        break;
+    case Action::CloseWifi:
+        wifiSetup::close();
+        showMenu(Screen::WifiMenu);
+        break;
+    case Action::ShowWifi:
+        menuState.screen = Screen::Wifi;
+        showWifi();
+        break;
+    case Action::StartDetection: startDetection(); break;
+    case Action::StartCameraPreview:
+        if (ensureCamera()) menuState.screen = Screen::Preview;
+        else showError("Falha na camera OV2640");
+        break;
+    }
 }
 
 void handleControl(const char* line) {
     const bool hello = strcmp(line, "UNISC HELLO") == 0;
-    const bool up = strcmp(line, "UNISC B1 SHORT") == 0;
-    const bool down = strcmp(line, "UNISC B2 SHORT") == 0;
-    const bool back = strcmp(line, "UNISC B1 LONG") == 0;
-    const bool confirm = strcmp(line, "UNISC B2 LONG") == 0;
-    if (!hello && !up && !down && !back && !confirm) return;
+    Button button = Button::Confirm;
+    if (!hello) {
+        if (strcmp(line, "UNISC B1 SHORT") == 0) button = Button::Up;
+        else if (strcmp(line, "UNISC B2 SHORT") == 0) button = Button::Down;
+        else if (strcmp(line, "UNISC B1 LONG") == 0) button = Button::Back;
+        else if (strcmp(line, "UNISC B2 LONG") != 0) return;
+    }
     if (!nanoSeen) {
         nanoSeen = true;
         Serial.println("UART Nano -> K210 confirmada");
+        const Screen screen = menuState.screen;
         if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
     }
     if (hello) return;
+
     Serial.println(line);
-    if (screen == Screen::Install) {
-        if (back) {
-            modelStore::disarm();
-            showMenu(Screen::Models);
-        }
-        return;
-    }
-    if (wifiSetup::preview() != wifiSetup::Preview::Inactive) {
-        if (back) wifiSetup::endPreview();
-        return;
-    }
-    if (screen == Screen::WifiMenu) {
-        if (up || down) {
-            selectedWifi = 1 - selectedWifi;
-            showMenu(Screen::WifiMenu);
-        } else if (confirm) {
-            screen = Screen::Wifi;
-            if (selectedWifi == 0) {
-                panel("Configurar Wi-Fi", "Iniciando portal...", "");
-                wifiSetup::open();
-            } else if (wifiSetup::state() == wifiSetup::State::Connected) {
-                wifiSetup::disconnect();
-            } else {
-                panel("Conectando Wi-Fi", "Procurando a rede salva...", "B1 longo: cancelar");
-                wifiSetup::reconnect();
-            }
-            showWifi();
-        } else if (back) {
-            showMenu();
-        }
-        return;
-    }
-    if (screen == Screen::Home || screen == Screen::Models) {
-        const bool home = screen == Screen::Home;
-        if (up || down) {
-            const size_t count = home ? HomeCount : installMenuIndex() + 1;
-            size_t& selected = home ? selectedHome : selectedModel;
-            selected = (selected + (up ? count - 1 : 1)) % count;
-            showMenu(screen);
-        } else if (confirm) {
-            if (!home && selectedModel == installMenuIndex()) {
-                if (!modelStore::available()) {
-                    showError("Flash de modelos indisponivel");
-                } else if (wifiSetup::state() != wifiSetup::State::Connected) {
-                    showError("Conecte o Wi-Fi primeiro");
-                } else {
-                    screen = Screen::Install;
-                    randomSeed(micros());
-                    const char* code = modelStore::arm();
-                    panel("Gerenciar modelos", "Informe o codigo na ferramenta", "B1 longo: cancelar");
-                    printText(16, 110, code, UniscNavy, 3);
-                    printText(16, 160, wifiSetup::address(), UniscNavy, 2);
-                }
-            } else if (!home) {
-                startDetection();
-            } else if (selectedHome == static_cast<size_t>(HomeItem::Models)) {
-                showMenu(Screen::Models);
-            } else if (selectedHome == static_cast<size_t>(HomeItem::Wifi)) {
-                selectedWifi = 0;
-                showMenu(Screen::WifiMenu);
-            } else if (ensureCamera()) {
-                screen = Screen::Preview;
-            } else {
-                showError("Falha na camera OV2640");
-            }
-        } else if (back && !home) {
-            showMenu();
-        }
-    } else if (back) {
-        if (screen == Screen::Wifi) {
-            wifiSetup::close();
-            showMenu(Screen::WifiMenu);
-        } else if (screen == Screen::Detection) {
-            showMenu(Screen::Models);
-        } else if (screen == Screen::Captured && captureReturn == Screen::Wifi) {
-            screen = Screen::Wifi;
-            showWifi();
-        } else if (screen == Screen::Captured) {
-            showMenu(captureReturn);
-        } else {
-            showMenu();
-        }
-    }
+    const bool webPreview = wifiSetup::preview() != wifiSetup::Preview::Inactive;
+    applyNavigation(menuState.onButton(button, webPreview, installMenuIndex()));
 }
 
 void readControl() {
@@ -510,19 +491,19 @@ void loop() {
     const auto previous = wifiSetup::state();
     const uint32_t revision = modelStore::generation();
     wifiSetup::poll(capturePhoto);
-    if (revision != modelStore::generation() && screen == Screen::Install) {
-        selectedModel = 0;
+    if (revision != modelStore::generation() && menuState.screen == Screen::Install) {
+        menuState.selectedModel = 0;
         showMenu(Screen::Models);
     }
     if (previous != wifiSetup::state()) {
-        if (screen == Screen::Wifi) showWifi();
-        if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
+        if (menuState.screen == Screen::Wifi) showWifi();
+        if (menuState.screen == Screen::Home || menuState.screen == Screen::Models || menuState.screen == Screen::WifiMenu) showMenu(menuState.screen);
     }
     if (updateWebPreview()) {
         delay(2);
         return;
     }
-    if (screen == Screen::Preview) {
+    if (menuState.screen == Screen::Preview) {
         uint8_t* frame = camera.snapshot();
         if (frame) {
             drawCameraFrame(cameraRgb565(frame));
@@ -530,7 +511,7 @@ void loop() {
         }
         return;
     }
-    if (screen != Screen::Detection) {
+    if (menuState.screen != Screen::Detection) {
         delay(2);
         return;
     }

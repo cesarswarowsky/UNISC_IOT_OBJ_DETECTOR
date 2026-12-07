@@ -1,21 +1,18 @@
-"""Validate a training package and send its model to the Sipeed flash catalog."""
+"""Validate training packages and coordinate changes to the Sipeed model catalog."""
 
 from io import BytesIO
-import json
 import re
 import struct
-from time import sleep
 import unicodedata
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 from zlib import crc32
 
 from training import TrainingError, read_model_metadata
+from sipeed import private_ip
 
 MAX_PACKAGE = 8 * 1024 * 1024
 MAX_MODEL = 2 * 1024 * 1024
-CHUNK_BYTES = 3072
-REQUEST_GAP = 0.15
 
 
 def validate_code(code):
@@ -67,12 +64,12 @@ def unpack_package(contents, name):
 
 
 class InstallPlan:
-    def __init__(self, request, address, name, contents):
+    def __init__(self, address, name, model, metadata, inventory):
         self.id = uuid4().hex
         self.address = address
-        self.name = model_name(name)
-        self.model, self.metadata = unpack_package(contents, self.name)
-        inventory = json.loads(request(address, "/models", "GET"))
+        self.name = name
+        self.model = model
+        self.metadata = metadata
         self.generation = inventory["generation"]
         self.models = inventory["models"]
         self.free_slots = inventory["capacity"] - len(self.models)
@@ -102,13 +99,43 @@ class InstallPlan:
             return
         raise ValueError("Selecione um modelo com tamanho igual ou maior para substituir.")
 
-    def send(self, request, code, replace, progress):
-        request(self.address, f"/models/begin/{replace}/{self.generation}/{code}", "POST", self.metadata)
-        # The ESP still closes the AT link after the HTTP response reaches the PC.
-        sleep(REQUEST_GAP)
-        for offset in range(0, len(self.model), CHUNK_BYTES):
-            chunk = self.model[offset:offset + CHUNK_BYTES]
-            request(self.address, f"/models/chunk/{offset}/{code}", "POST", chunk)
-            progress(offset + len(chunk))
-            sleep(REQUEST_GAP)
-        request(self.address, f"/models/commit/{code}", "POST", b"")
+class ModelService:
+    def __init__(self, device):
+        self._device = device
+        self._plan = None
+
+    def catalog(self, ip):
+        address = private_ip(ip)
+        with self._device.session():
+            return self._device.catalog(address)
+
+    def prepare(self, ip, name, contents):
+        address = private_ip(ip)
+        name = model_name(name)
+        model, metadata = unpack_package(contents, name)
+        with self._device.session():
+            inventory = self._device.catalog(address)
+            self._plan = InstallPlan(address, name, model, metadata, inventory)
+            return self._plan.summary()
+
+    def install(self, identifier, code, replace, start, progress):
+        with self._device.session():
+            plan = self._plan
+            if plan is None or plan.id != identifier:
+                raise ValueError("Consulte o espaço novamente.")
+            plan.validate_selection(code, replace)
+            self._plan = None
+            start()
+            self._device.install_model(plan.address, replace, plan.generation, code,
+                                       plan.metadata, plan.model, progress)
+            return plan.name
+
+    def delete(self, ip, identifier, revision, code):
+        address = private_ip(ip)
+        validate_code(code)
+        if (type(identifier) is not int or not 0 <= identifier < 4 or
+                type(revision) is not int or not 0 <= revision <= 0xffffffff):
+            raise ValueError("Atualize a lista e selecione um modelo instalado.")
+        with self._device.session():
+            self._device.delete_model(address, identifier, revision, code)
+            self._plan = None
