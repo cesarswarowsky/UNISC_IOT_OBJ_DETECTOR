@@ -11,15 +11,19 @@ import shutil
 from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from dataset import BMP_LENGTH, Dataset
+from model_install import MAX_PACKAGE, InstallPlan
 from training import Training, TrainingError
 
 ROOT = Path(__file__).resolve().parent
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/instalar-modelo": ("model-install.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/model-install.js": ("model-install.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
 DEVICE_PATHS = {
@@ -51,10 +55,10 @@ def private_ip(value):
     return str(address)
 
 
-def device_request(address, path, method):
+def device_request(address, path, method, data=None):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     timeout = 65 if path == "/captura" else 6
-    request = Request(f"http://{address}{path}", method=method)
+    request = Request(f"http://{address}{path}", data=data, method=method)
     try:
         with opener.open(request, timeout=timeout) as response:
             if path == "/captura" and response.headers.get_content_type() != "image/bmp":
@@ -64,6 +68,10 @@ def device_request(address, path, method):
         error.close()
         if error.code == 409 and path == "/preview/ping":
             raise DeviceError("A prévia terminou. Clique em Voltar ao vivo.") from error
+        if error.code == 409 and path.startswith("/models/"):
+            raise DeviceError("O Sipeed recusou a instalação. Abra Instalar via Wi-Fi no LCD, confira o código e consulte o espaço novamente.") from error
+        if error.code == 503 and path.startswith("/models"):
+            raise DeviceError("A memória de modelos está indisponível no Sipeed.") from error
         if error.code == 503:
             raise DeviceError("O Sipeed está ocupado ou a câmera está indisponível.") from error
         raise DeviceError(f"O Sipeed respondeu com HTTP {error.code}. Confira o IP e o firmware.") from error
@@ -77,6 +85,7 @@ class CollectorServer(ThreadingHTTPServer):
         self.dataset = dataset
         self.training = Training(dataset)
         self.device_lock = Lock()
+        self.install_plan = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -117,6 +126,43 @@ class Handler(BaseHTTPRequestHandler):
             return payload
         except (UnicodeError, ValueError) as error:
             raise ValueError("Pedido inválido.") from error
+
+    def prepare_install(self, query):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.headers.get_content_type() != "application/zip" or not 0 < length <= MAX_PACKAGE:
+            raise ValueError("Selecione um pacote ZIP de até 8 MiB.")
+        fields = parse_qs(query)
+        address = private_ip(fields.get("ip", [""])[0])
+        name = fields.get("name", [""])[0]
+        contents = self.rfile.read(length)
+        with self.server.device_lock:
+            plan = InstallPlan(device_request, address, name, contents)
+            self.server.install_plan = plan
+        self.send_json(plan.summary())
+
+    def run_install(self, payload):
+        with self.server.device_lock:
+            plan = self.server.install_plan
+            if plan is None or plan.id != payload.get("id"):
+                raise ValueError("Consulte o espaço novamente.")
+            code, replace = payload.get("code"), payload.get("replace")
+            plan.validate_selection(code, replace)
+            self.server.install_plan = None
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            def write_update(event):
+                self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
+
+            try:
+                plan.send(device_request, code, replace, lambda done: write_update({"sent": done}))
+            except DeviceError as error:
+                write_update({"error": str(error)})
+            else:
+                write_update({"done": True, "name": plan.name})
 
     def do_GET(self):
         if not self.check_host():
@@ -174,6 +220,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         dataset = self.server.dataset
         try:
+            url = urlsplit(self.path)
+            if url.path == "/api/models/prepare":
+                self.prepare_install(url.query)
+                return
             payload = self.read_json()
             matched = PHOTO_PATH.fullmatch(self.path)
             if self.path in DEVICE_PATHS:
@@ -185,6 +235,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"id": dataset.add_photo(response)}, HTTPStatus.CREATED)
                 else:
                     self.send_json({"ok": True})
+            elif self.path == "/api/models/install":
+                self.run_install(payload)
             elif self.path == "/api/classes":
                 self.send_json(dataset.add_class(payload.get("name")), HTTPStatus.CREATED)
             elif self.path == "/api/training/start":

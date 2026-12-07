@@ -54,6 +54,12 @@ Selecione uma classe, arraste sobre a foto para marcar cada objeto e clique em *
 
 **Exportar conjunto VOC** baixa um ZIP com `images/`, `xml/` e `labels.txt`. O exportador usa as fotos anotadas e as classes presentes nelas. Ele conserva os originais de 320 × 240 no banco e gera cópias de 224 × 224 para o fluxo legado da Sipeed, mantendo a proporção com margens e transformando as caixas junto com a imagem. As classes têm nomes legíveis na interface e identificadores ASCII na exportação. O ZIP segue o formato do treinador, que ainda exige uma quantidade mínima de exemplos por classe. [Treinamento local da Sipeed](https://wiki.sipeed.com/soft/maixpy/en/course/ai/train/local.html)
 
+### Instalar um modelo no Sipeed
+
+Conecte o Sipeed à mesma rede do computador. Na ferramenta de treino, abra **Instalar modelo**, informe o IP e o nome para o LCD, escolha o arquivo `modelo-k210.zip` e clique em **Consultar espaço**. No LCD, abra **Selecionar modelos → Instalar via Wi-Fi** e informe na página o código exibido. Após a instalação, selecione o modelo pelo menu do LCD.
+
+A flash interna comporta quatro modelos instalados de até 2 MiB cada, além de Objetos gerais e Rostos, que fazem parte do firmware. A instalação mantém uma área temporária para que uma interrupção preserve o modelo anterior. Quando as quatro vagas estão ocupadas, a confirmação oferece apenas modelos instalados com tamanho igual ou maior que o arquivo novo.
+
 ### Treinar um modelo
 
 No Windows, inicie o Docker Desktop no modo de contêineres Linux e abra **Treinar modelo** na ferramenta. Salve anotações suficientes para as classes que aparecerão neste treinamento. O fluxo da Sipeed aceita entre **100 e 2.000 caixas por classe**. Escolha o número de épocas e clique em **Iniciar treinamento**. A primeira execução baixa e prepara a imagem com TensorFlow e nncase. O treino usa a CPU do computador.

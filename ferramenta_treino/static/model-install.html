@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instalar modelo · Detector UNISC</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/model-install.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="heading"><p>Detector UNISC</p><h1>Instalar modelo</h1></div>
+    <a class="jump-link" href="/">Voltar à coleta</a>
+  </header>
+  <main class="install-page">
+    <section class="panel">
+      <form id="prepare" class="install-form">
+        <div><label for="ip">IP do Sipeed</label><input id="ip" required maxlength="15" spellcheck="false"></div>
+        <div><label for="name">Nome no menu do LCD</label><input id="name" required maxlength="24" placeholder="Ex. Teclado"></div>
+        <div><label for="package">Pacote do treinamento</label><input id="package" type="file" accept=".zip,application/zip" required></div>
+        <div><button type="submit">Consultar espaço</button></div>
+      </form>
+      <p id="status" role="status">Selecione o ZIP baixado na ferramenta de treino.</p>
+      <div id="progress" class="progress-row" hidden>
+        <progress id="sent" max="100" value="0" aria-label="Progresso de instalação"></progress>
+        <span id="percent">0%</span>
+      </div>
+    </section>
+    <section id="inventory" class="panel" hidden>
+      <h2>Modelos na placa</h2>
+      <p id="space" class="muted"></p>
+      <ul id="models"></ul>
+      <p class="muted">Objetos gerais e Rostos vêm no firmware e aparecem no LCD.</p>
+      <form id="install" class="install-form" hidden>
+        <div id="replacement" hidden>
+          <label for="replace">Qual modelo deseja substituir?</label>
+          <select id="replace"></select>
+        </div>
+        <p class="muted">No LCD, abra <strong>Selecionar modelos → Instalar via Wi-Fi</strong> e informe o código exibido.</p>
+        <div><label for="code">Código do LCD</label><input id="code" required inputmode="numeric" pattern="[1-9][0-9]{5}" maxlength="6" autocomplete="off"></div>
+        <div><button id="submit" type="submit">Instalar no Sipeed</button></div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

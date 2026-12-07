@@ -3,6 +3,7 @@
 #include <Sipeed_ST7789.h>
 #include <lcd.h>
 #include "detector.h"
+#include "model_store.h"
 #include "unisc_logo.h"
 #include "wifi_setup.h"
 
@@ -15,9 +16,8 @@ namespace {
 SPIClass lcdSpi(SPI0);
 Sipeed_ST7789 lcd(FrameWidth, FrameHeight, lcdSpi);
 Sipeed_OV2640 camera(FRAMESIZE_QVGA, PIXFORMAT_RGB565);
-enum class Screen { Home, Models, WifiMenu, Detection, Preview, Captured, Error, Wifi };
+enum class Screen { Home, Models, Install, WifiMenu, Detection, Preview, Captured, Error, Wifi };
 enum class HomeItem { Models, Wifi, Preview };
-constexpr size_t ModelCount = sizeof(models) / sizeof(models[0]);
 const char* const HomeItems[] = {"Selecionar modelos", "Conectar Wi-Fi", "Camera ao vivo"};
 constexpr size_t HomeCount = sizeof(HomeItems) / sizeof(HomeItems[0]);
 constexpr uint8_t NanoRxPin = 9;
@@ -33,6 +33,26 @@ size_t selectedWifi = 0;
 bool cameraReady = false;
 unsigned long cameraStartedAt = 0;
 bool modelReady = false;
+uint8_t* installedWeights = nullptr;
+DetectorModel installedModel{};
+const char* installedLabels[modelStore::MaxClasses]{};
+const DetectorModel* activeModel = nullptr;
+
+const modelStore::Entry* installedAt(size_t index) {
+    for (size_t i = 0; i < modelStore::Capacity; ++i) {
+        const auto& entry = modelStore::entries()[i];
+        if (entry.size && index-- == 0) return &entry;
+    }
+    return nullptr;
+}
+
+size_t installMenuIndex() {
+    size_t count = ModelCount;
+    for (size_t i = 0; i < modelStore::Capacity; ++i) {
+        if (modelStore::entries()[i].size) ++count;
+    }
+    return count;
+}
 bool nanoSeen = false;
 unsigned long lastReport = 0;
 unsigned long lastHeartbeat = 0;
@@ -122,15 +142,24 @@ void showMenu(Screen menu = Screen::Home) {
     }
     panel(home ? "Menu inicial" : wifiMenu ? "Conectar Wi-Fi" : "Selecionar modelos", detail,
           home ? "B1/B2: subir/descer   B2 longo: OK" : "B1 longo: voltar   B2 longo: OK");
-    const size_t count = home ? HomeCount : wifiMenu ? 2 : ModelCount;
+    const size_t count = home ? HomeCount : wifiMenu ? 2 : installMenuIndex() + 1;
     const size_t selection = home ? selectedHome : wifiMenu ? selectedWifi : selectedModel;
     const char* wifiItems[] = {"Configurar rede", connected ? "Desconectar Wi-Fi" : "Reconectar rede salva"};
-    for (size_t i = 0; i < count; ++i) {
+    const size_t first = selection > 2 ? selection - 2 : 0;
+    for (size_t i = first; i < count && i < first + 3; ++i) {
         const bool active = i == selection;
-        const int top = 96 + 34 * i;
+        const int top = 96 + 34 * (i - first);
         lcd.fillRect(16, top, FrameWidth - 32, 30, active ? UniscBlue : COLOR_WHITE);
         if (active) lcd.fillRect(16, top, 5, 30, UniscGold);
-        printText(30, top + 7, home ? HomeItems[i] : wifiMenu ? wifiItems[i] : models[i].name,
+        const char* label;
+        if (home) label = HomeItems[i];
+        else if (wifiMenu) label = wifiItems[i];
+        else if (i < ModelCount) label = models[i].name;
+        else {
+            const auto* entry = installedAt(i - ModelCount);
+            label = entry ? entry->name : "Instalar via Wi-Fi";
+        }
+        printText(30, top + 7, label,
                   active ? COLOR_WHITE : UniscNavy, 2);
     }
 }
@@ -184,6 +213,25 @@ uint16_t* cameraRgb565(uint8_t* frame) {
         pixels[i] = ((red[i] & 0xf8) << 8) | ((green[i] & 0xfc) << 3) | (blue[i] >> 3);
     }
     return pixels;
+}
+
+uint8_t* prepareLetterbox(const uint8_t* rgb) {
+    constexpr int PlaneSize = ModelInputSize * ModelInputSize;
+    alignas(128) static uint8_t input[3 * PlaneSize];
+    for (int channel = 0; channel < 3; ++channel) {
+        const uint8_t* source = rgb + channel * FramePixels;
+        uint8_t* plane = input + channel * PlaneSize;
+        memset(plane, 114, ModelPadding * ModelInputSize);
+        memset(plane + (ModelPadding + ModelImageHeight) * ModelInputSize, 114, ModelPadding * ModelInputSize);
+        for (int y = 0; y < ModelImageHeight; ++y) {
+            const uint8_t* row = source + (y * FrameHeight / ModelImageHeight) * FrameWidth;
+            uint8_t* destination = plane + (y + ModelPadding) * ModelInputSize;
+            for (int x = 0; x < ModelInputSize; ++x) {
+                destination[x] = row[x * FrameWidth / ModelInputSize];
+            }
+        }
+    }
+    return input;
 }
 
 void drawCameraFrame(const uint16_t* pixels) {
@@ -261,14 +309,31 @@ void startDetection() {
         showError("KPU ocupada. Reinicie se persistir.");
         return;
     }
-    const DetectorModel& model = models[selectedModel];
-    panel("Carregando modelo...", model.name, "");
-
     if (modelReady) {
         kpu_model_free(&accelerator);
         modelReady = false;
     }
+    free(installedWeights);
+    installedWeights = nullptr;
     accelerator = {};
+    if (selectedModel < ModelCount) {
+        activeModel = &models[selectedModel];
+    } else {
+        const auto* entry = installedAt(selectedModel - ModelCount);
+        if (!entry) return;
+        panel("Carregando modelo...", entry->name, "");
+        installedWeights = modelStore::load(*entry);
+        if (!installedWeights) {
+            showError("Modelo invalido ou RAM insuficiente");
+            return;
+        }
+        for (size_t i = 0; i < entry->classes; ++i) installedLabels[i] = entry->labels[i];
+        installedModel = {entry->name, installedWeights, installedLabels, entry->classes, entry->grid, entry->grid, {}, true};
+        memcpy(installedModel.anchors, entry->anchors, sizeof(entry->anchors));
+        activeModel = &installedModel;
+    }
+    const DetectorModel& model = *activeModel;
+    panel("Carregando modelo...", model.name, "");
     if (kpu_load_kmodel(&accelerator, model.weights) != 0) {
         showError("Falha ao carregar modelo KPU");
         return;
@@ -306,6 +371,13 @@ void handleControl(const char* line) {
     }
     if (hello) return;
     Serial.println(line);
+    if (screen == Screen::Install) {
+        if (back) {
+            modelStore::disarm();
+            showMenu(Screen::Models);
+        }
+        return;
+    }
     if (wifiSetup::preview() != wifiSetup::Preview::Inactive) {
         if (back) wifiSetup::endPreview();
         return;
@@ -334,12 +406,25 @@ void handleControl(const char* line) {
     if (screen == Screen::Home || screen == Screen::Models) {
         const bool home = screen == Screen::Home;
         if (up || down) {
-            const size_t count = home ? HomeCount : ModelCount;
+            const size_t count = home ? HomeCount : installMenuIndex() + 1;
             size_t& selected = home ? selectedHome : selectedModel;
             selected = (selected + (up ? count - 1 : 1)) % count;
             showMenu(screen);
         } else if (confirm) {
-            if (!home) {
+            if (!home && selectedModel == installMenuIndex()) {
+                if (!modelStore::available()) {
+                    showError("Flash de modelos indisponivel");
+                } else if (wifiSetup::state() != wifiSetup::State::Connected) {
+                    showError("Conecte o Wi-Fi primeiro");
+                } else {
+                    screen = Screen::Install;
+                    randomSeed(micros());
+                    const char* code = modelStore::arm();
+                    panel("Instalar modelo", "Informe o codigo na ferramenta", "B1 longo: cancelar");
+                    printText(16, 110, code, UniscNavy, 3);
+                    printText(16, 160, wifiSetup::address(), UniscNavy, 2);
+                }
+            } else if (!home) {
                 startDetection();
             } else if (selectedHome == static_cast<size_t>(HomeItem::Models)) {
                 showMenu(Screen::Models);
@@ -410,6 +495,7 @@ void setup() {
     lcd.begin(15000000, COLOR_BLACK);
     lcd.setRotation(0);
     sysctl_clock_enable(SYSCTL_CLOCK_AI);
+    modelStore::initialize();
     showSplash();
     delay(1800);
     showMenu();
@@ -422,7 +508,12 @@ void loop() {
     readControl();
     sendHeartbeat(millis());
     const auto previous = wifiSetup::state();
+    const uint32_t revision = modelStore::generation();
     wifiSetup::poll(capturePhoto);
+    if (revision != modelStore::generation() && screen == Screen::Install) {
+        selectedModel = 0;
+        showMenu(Screen::Models);
+    }
     if (previous != wifiSetup::state()) {
         if (screen == Screen::Wifi) showWifi();
         if (screen == Screen::Home || screen == Screen::Models || screen == Screen::WifiMenu) showMenu(screen);
@@ -447,10 +538,12 @@ void loop() {
     if (!frame) return;
 
     Detection detections[MaxDetections];
-    const DetectorModel& model = models[selectedModel];
+    const DetectorModel& model = *activeModel;
     inferenceComplete = false;
     const unsigned long started = millis();
-    if (kpu_run_kmodel(&accelerator, camera.getRGB888(), DMAC_CHANNEL4, inferenceDone, nullptr) != 0) {
+    uint8_t* input = camera.getRGB888();
+    if (model.letterboxed) input = prepareLetterbox(input);
+    if (kpu_run_kmodel(&accelerator, input, DMAC_CHANNEL4, inferenceDone, nullptr) != 0) {
         inferenceComplete = true;
         showError("Falha ao executar modelo KPU");
         return;

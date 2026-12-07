@@ -27,6 +27,16 @@ RUN curl --fail --location --retry 3 \
     && test -x tools/ncc/ncc_v0.1/ncc \
     && test -s train/detector/weights/mobilenet_7_5_224_tf_no_top.h5 \
     && python train.py init \
-    && printf '\ndetector_train_epochs = int(os.environ.get("UNISC_EPOCHS", "40"))\n' >> instance/config.py
+    && printf '\ndetector_train_epochs = int(os.environ.get("UNISC_EPOCHS", "40"))\ndetector_train_one_class_min_img_num = int(os.environ.get("UNISC_TRAIN_MIN", "100"))\n' >> instance/config.py
+
+# Validation can produce a batch smaller than the configured batch size.
+RUN sed -i 's/create_conf_mask(y_true, pred_tensor, batch_size)/create_conf_mask(y_true, pred_tensor, tf.shape(y_true)[0])/' \
+    train/detector/yolo/backend/loss.py \
+    && grep -F 'create_conf_mask(y_true, pred_tensor, tf.shape(y_true)[0])' train/detector/yolo/backend/loss.py
+
+# Calibrate with the available images when the dataset has fewer than 20.
+RUN sed -i 's/, sample_num, replace=False)/, min(sample_num, self.datasets_x.shape[0]), replace=False)/' \
+    train/detector/__init__.py \
+    && grep -F 'min(sample_num, self.datasets_x.shape[0])' train/detector/__init__.py
 
 ENTRYPOINT ["python", "train.py", "-t", "detector", "-z", "/work/dataset.zip", "-o", "/work/output", "train"]

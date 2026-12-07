@@ -1,6 +1,6 @@
 #include "detector.h"
 
-#include <algoriwthm>
+#include <algorithm>
 #include <cmath>
 
 extern "C" const unsigned char detector_model[], face_model[];
@@ -35,12 +35,12 @@ float overlap(const Detection& a, const Detection& b) {
 }
 }
 
-const DetectorModel models[2] = {
+const DetectorModel models[ModelCount] = {
     {"Objetos gerais", detector_model, objectLabels, 20, 10, 7,
-     {{1.08f, 1.19f}, {3.42f, 4.41f}, {6.63f, 11.38f}, {9.42f, 5.11f}, {16.62f, 10.52f}}},
+     {{1.08f, 1.19f}, {3.42f, 4.41f}, {6.63f, 11.38f}, {9.42f, 5.11f}, {16.62f, 10.52f}}, false},
     {"Rostos", face_model, faceLabels, 1, 20, 15,
      {{1.889f, 2.5245f}, {2.9465f, 3.94056f}, {3.99987f, 5.3658f},
-      {5.155437f, 6.718375f}, {6.92275f, 9.01025f}}}
+      {5.155437f, 6.718375f}, {6.92275f, 9.01025f}}, false},
 };
 
 size_t outputSize(const DetectorModel& model) {
@@ -55,6 +55,8 @@ size_t decodeDetections(const DetectorModel& model, const float* output, size_t 
     }
 
     size_t count = 0;
+    const float verticalScale = model.letterboxed ? static_cast<float>(ModelInputSize) / ModelImageHeight : 1.0f;
+    const float verticalOffset = model.letterboxed ? static_cast<float>(ModelPadding * FrameHeight) / ModelImageHeight : 0.0f;
     for (int anchor = 0; anchor < AnchorCount; ++anchor) {
         const float* planes = output + anchor * (5 + model.classes) * cells;
         for (int cell = 0; cell < cells; ++cell) {
@@ -75,11 +77,12 @@ size_t decodeDetections(const DetectorModel& model, const float* output, size_t 
             if (!std::isfinite(confidence) || confidence < ConfidenceThreshold) continue;
 
             const float x = (cell % model.gridWidth + sigmoid(planes[cell])) * FrameWidth / model.gridWidth;
-            const float y = (cell / model.gridWidth + sigmoid(planes[cells + cell])) * FrameHeight / model.gridHeight;
+            const float y = (cell / model.gridWidth + sigmoid(planes[cells + cell])) *
+                            FrameHeight * verticalScale / model.gridHeight - verticalOffset;
             const float halfWidth = std::exp(planes[2 * cells + cell]) * model.anchors[anchor][0] *
                                     FrameWidth / (2 * model.gridWidth);
             const float halfHeight = std::exp(planes[3 * cells + cell]) * model.anchors[anchor][1] *
-                                     FrameHeight / (2 * model.gridHeight);
+                                     FrameHeight * verticalScale / (2 * model.gridHeight);
             const int left = clip(x - halfWidth, FrameWidth - 1);
             const int top = clip(y - halfHeight, FrameHeight - 1);
             const int right = clip(x + halfWidth, FrameWidth);

@@ -1,5 +1,6 @@
 #include "wifi_setup.h"
 #include "capture_bmp.h"
+#include "model_store.h"
 #include <Arduino.h>
 #include <ctype.h>
 #include <strings.h>
@@ -495,6 +496,64 @@ run(start);
     }
 }
 
+void processModelRequest(int link, Request& request, const char* headersEnd) {
+    if (!modelStore::available()) {
+        reply(link, "503 Service Unavailable", "Flash indisponivel.");
+        return;
+    }
+    if (strncmp(request.data, "GET /models ", 12) == 0) {
+        char json[650];
+        size_t length = snprintf(json, sizeof(json), "{\"generation\":%lu,\"capacity\":%u,\"max_bytes\":%lu,\"models\":[",
+                                 static_cast<unsigned long>(modelStore::generation()),
+                                 static_cast<unsigned>(modelStore::Capacity),
+                                 static_cast<unsigned long>(modelStore::MaxBytes));
+        bool first = true;
+        for (size_t i = 0; i < modelStore::Capacity; ++i) {
+            const auto& entry = modelStore::entries()[i];
+            if (!entry.size) continue;
+            length += snprintf(json + length, sizeof(json) - length, "%s{\"id\":%u,\"name\":\"%s\",\"size\":%lu}",
+                               first ? "" : ",", static_cast<unsigned>(i), entry.name,
+                               static_cast<unsigned long>(entry.size));
+            first = false;
+        }
+        strcpy(json + length, "]}");
+        reply(link, "200 OK", json, "application/json");
+        return;
+    }
+    size_t size = 0;
+    for (const char* header = strstr(request.data, "\r\n"); header && header < headersEnd;) {
+        header += 2;
+        if (strncasecmp(header, "Content-Length:", 15) == 0) {
+            size = strtoul(header + 15, nullptr, 10);
+            break;
+        }
+        header = strstr(header, "\r\n");
+    }
+    const char* body = headersEnd + 4;
+    const size_t bodyOffset = body - request.data;
+    if (size > modelStore::ChunkBytes || size >= HttpCapacity - bodyOffset) {
+        reply(link, "413 Content Too Large", "Bloco muito grande.");
+        return;
+    }
+    if (request.length < bodyOffset + size) return;
+
+    unsigned code, revision, offset;
+    int replace;
+    char end;
+    bool ok;
+    if (sscanf(request.data, "POST /models/begin/%d/%u/%u%c", &replace, &revision, &code, &end) == 4 && end == ' ') {
+        ok = modelStore::authorized(code) && modelStore::begin(body, size, replace, revision);
+    } else if (sscanf(request.data, "POST /models/chunk/%u/%u%c", &offset, &code, &end) == 3 && end == ' ') {
+        ok = modelStore::authorized(code) && modelStore::append(offset, body, size);
+    } else if (sscanf(request.data, "POST /models/commit/%u%c", &code, &end) == 2 && end == ' ') {
+        ok = size == 0 && modelStore::authorized(code) && modelStore::commit();
+    } else {
+        reply(link, "404 Not Found", "Operacao desconhecida.");
+        return;
+    }
+    reply(link, ok ? "200 OK" : "409 Conflict", ok ? "OK" : "Confira o codigo, o catalogo e o pacote.");
+}
+
 void processRequest(int link) {
     Request& request = requests[link];
     if (request.tooLarge) {
@@ -504,7 +563,11 @@ void processRequest(int link) {
     char* const headersEnd = strstr(request.data, "\r\n\r\n");
     if (!headersEnd) return;
     if (captureServer) {
-        processStationRequest(link, request.data);
+        if (strncmp(request.data, "GET /models ", 12) == 0 || strncmp(request.data, "POST /models/", 13) == 0) {
+            processModelRequest(link, request, headersEnd);
+        } else {
+            processStationRequest(link, request.data);
+        }
         return;
     }
     if (strncmp(request.data, "GET / ", 6) == 0) {

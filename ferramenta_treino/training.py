@@ -17,7 +17,7 @@ from zipfile import ZipFile
 from dataset import TRAIN_MAX, TRAIN_MIN, check_training_counts
 
 TRAINER = Path(__file__).resolve().parent / "trainer"
-IMAGE = "unisc-maix-trainer:1"
+IMAGE = "unisc-maix-trainer:2"
 PROGRESS = re.compile(r"progress:\s*(\d+(?:\.\d+)?)%")
 ACTIVE = {"queued", "running", "stopping"}
 ARTIFACTS = {"model": "m.kmodel", "package": "modelo-k210.zip", "log": "treinamento.log"}
@@ -217,7 +217,8 @@ class Training:
                 self.update(phase="train", message="Treinando o detector YOLOv2.")
                 result = self.run_command(
                     [docker, "run", "--rm", "--name", name, "--platform", "linux/amd64", "--network", "none",
-                     "--mount", f"type=bind,source={directory},target=/work", "-e", f"UNISC_EPOCHS={epochs}", IMAGE],
+                     "--mount", f"type=bind,source={directory},target=/work",
+                     "-e", f"UNISC_EPOCHS={epochs}", "-e", f"UNISC_TRAIN_MIN={TRAIN_MIN}", IMAGE],
                     log, track_progress=True, container=(docker, name))
                 archives = list((directory / "output").glob("maixhub_detector_result_*.zip"))
                 if result or len(archives) != 1:

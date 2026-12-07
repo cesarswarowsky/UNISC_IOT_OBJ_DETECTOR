@@ -19,7 +19,7 @@ EXPORT_HEIGHT = SIZE * HEIGHT // WIDTH
 PAD_TOP = (SIZE - EXPORT_HEIGHT) // 2
 BMP_OFFSET = 66
 BMP_LENGTH = BMP_OFFSET + WIDTH * HEIGHT * 2
-TRAIN_MIN = 100
+TRAIN_MIN = 10
 TRAIN_MAX = 2000
 
 
@@ -192,6 +192,7 @@ class Dataset:
 
     def export(self, for_training=False):
         output = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024)
+        prefix = "dataset/" if for_training else ""
         try:
             with self.connect() as db, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
                 db.execute("BEGIN")
@@ -207,11 +208,11 @@ class Dataset:
                     boxes = json.loads(photo["boxes"])
                     used.update(box["class_id"] for box in boxes)
                     name = f"{photo['id']}.png"
-                    archive.writestr(f"images/{name}", training_png(photo["bmp"]))
-                    archive.writestr(f"xml/{photo['id']}.xml", voc_xml(name, boxes))
+                    archive.writestr(f"{prefix}images/{name}", training_png(photo["bmp"]))
+                    archive.writestr(f"{prefix}xml/{photo['id']}.xml", voc_xml(name, boxes))
                 if not used:
                     raise ValueError("Salve pelo menos uma foto anotada para exportar.")
-                archive.writestr("labels.txt", "\n".join(label for label in labels if label in used) + "\n")
+                archive.writestr(f"{prefix}labels.txt", "\n".join(label for label in labels if label in used) + "\n")
             output.seek(0)
         except BaseException:
             output.close()
