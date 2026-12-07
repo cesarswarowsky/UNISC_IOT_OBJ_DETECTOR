@@ -3,6 +3,7 @@ const formatSize = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 });
 const size = bytes => formatSize.format(bytes / 1048576) + ' MiB';
 let plan = null;
 let busy = false;
+let deletion = null;
 
 el('ip').value = localStorage.getItem('unisc-device-ip') || '192.168.101.64';
 
@@ -17,13 +18,34 @@ function setBusy(value) {
     .forEach(control => { control.disabled = value; });
 }
 
-function renderInventory() {
+function renderModels(catalog, address) {
   el('inventory').hidden = false;
-  el('models').replaceChildren(...plan.models.map(model => {
+  el('models').replaceChildren(...catalog.models.map(model => {
     const item = document.createElement('li');
-    item.textContent = model.name + ' · ' + size(model.size);
+    const label = document.createElement('span');
+    label.textContent = model.name + ' · ' + size(model.size);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'Excluir';
+    remove.setAttribute('aria-label', 'Excluir modelo ' + model.name);
+    remove.onclick = () => {
+      if (busy) return;
+      deletion = { model, address, catalog };
+      el('delete-description').textContent = 'Excluir ' + model.name + ' do Sipeed e liberar uma vaga?';
+      el('delete-code').value = '';
+      el('delete-error').hidden = true;
+      el('delete-dialog').showModal();
+    };
+    item.append(label, remove);
     return item;
   }));
+  el('space').textContent = (catalog.capacity - catalog.models.length) + ' vaga(s) livre(s) de ' +
+    catalog.capacity + '. Limite por modelo de ' + size(catalog.max_bytes) + '.';
+}
+
+function renderInventory() {
+  renderModels({ ...plan, capacity: plan.free_slots + plan.models.length }, el('ip').value.trim());
   el('space').textContent = [
     plan.free_slots + ' espaço(s) livre(s) de ' + (plan.free_slots + plan.models.length) + '.',
     'Limite por modelo de ' + size(plan.max_bytes) + '.',
@@ -39,6 +61,65 @@ function renderInventory() {
     plan.eligible.length ? 'A memória está ocupada. Escolha um modelo elegível para substituir ou volte.' :
       'A memória está ocupada e nenhum modelo instalado tem tamanho suficiente para a substituição.');
 }
+
+async function modelRequest(action, data) {
+  const response = await fetch('/api/models/' + action, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+el('list-models').onclick = async () => {
+  if (busy || !el('ip').reportValidity()) return;
+  const ip = el('ip').value.trim();
+  setBusy(true);
+  plan = null;
+  el('inventory').hidden = true;
+  el('install').hidden = true;
+  el('progress').hidden = true;
+  status('Consultando os modelos no Sipeed…');
+  try {
+    const catalog = await modelRequest('catalog', { ip });
+    localStorage.setItem('unisc-device-ip', ip);
+    renderModels(catalog, ip);
+    status(catalog.models.length ? 'Modelos instalados listados abaixo.' : 'O Sipeed ainda não tem modelos instalados pela ferramenta.');
+  } catch (error) {
+    status(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+};
+
+el('delete-cancel').onclick = () => el('delete-dialog').close();
+el('delete-dialog').addEventListener('cancel', event => {
+  if (busy) event.preventDefault();
+});
+
+el('delete-form').onsubmit = async event => {
+  event.preventDefault();
+  if (busy || !deletion) return;
+  const { model, catalog, address } = deletion;
+  const code = el('delete-code').value;
+  setBusy(true);
+  el('delete-error').hidden = true;
+  try {
+    await modelRequest('delete', { ip: address, id: model.id, generation: catalog.generation, code });
+    plan = null;
+    el('install').hidden = true;
+    el('delete-dialog').close();
+    renderModels({ ...catalog, generation: catalog.generation + 1,
+      models: catalog.models.filter(item => item.id !== model.id) }, address);
+    status(model.name + ' excluído. Uma vaga foi liberada.');
+  } catch (error) {
+    el('delete-error').textContent = error.message;
+    el('delete-error').hidden = false;
+  } finally {
+    el('delete-code').value = '';
+    setBusy(false);
+  }
+};
 
 el('prepare').addEventListener('input', () => {
   plan = null;

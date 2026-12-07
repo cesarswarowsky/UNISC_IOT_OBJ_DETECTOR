@@ -56,9 +56,11 @@ Selecione uma classe, arraste sobre a foto para marcar cada objeto e clique em *
 
 ### Instalar um modelo no Sipeed
 
-Conecte o Sipeed à mesma rede do computador. Na ferramenta de treino, abra **Instalar modelo**, informe o IP e o nome para o LCD, escolha o arquivo `modelo-k210.zip` e clique em **Consultar espaço**. No LCD, abra **Selecionar modelos → Instalar via Wi-Fi** e informe na página o código exibido. Após a instalação, selecione o modelo pelo menu do LCD.
+Conecte o Sipeed à mesma rede do computador. Na ferramenta de treino, abra **Instalar modelo**, informe o IP e o nome para o LCD, escolha o arquivo `modelo-k210.zip` e clique em **Consultar espaço**. No LCD, abra **Selecionar modelos → Gerenciar via Wi-Fi** e informe na página o código exibido. Após a instalação, selecione o modelo pelo menu do LCD.
 
 A flash interna comporta quatro modelos instalados de até 2 MiB cada, além de Objetos gerais e Rostos, que fazem parte do firmware. A instalação mantém uma área temporária para que uma interrupção preserve o modelo anterior. Quando as quatro vagas estão ocupadas, a confirmação oferece apenas modelos instalados com tamanho igual ou maior que o arquivo novo.
+
+Para liberar uma vaga, clique em **Listar modelos instalados**, escolha **Excluir** ao lado do modelo e confirme com o código do LCD. O modelo sai do catálogo e o espaço pode ser reutilizado no próximo envio.
 
 ### Treinar um modelo
 

@@ -18,7 +18,10 @@
         <div><label for="ip">IP do Sipeed</label><input id="ip" required maxlength="15" spellcheck="false"></div>
         <div><label for="name">Nome no menu do LCD</label><input id="name" required maxlength="24" placeholder="Ex. Teclado"></div>
         <div><label for="package">Pacote do treinamento</label><input id="package" type="file" accept=".zip,application/zip" required></div>
-        <div><button type="submit">Consultar espaço</button></div>
+        <div class="header-actions">
+          <button type="submit">Consultar espaço</button>
+          <button id="list-models" type="button" class="secondary">Listar modelos instalados</button>
+        </div>
       </form>
       <p id="status" role="status">Selecione o ZIP baixado na ferramenta de treino.</p>
       <div id="progress" class="progress-row" hidden>
@@ -36,11 +39,24 @@
           <label for="replace">Qual modelo deseja substituir?</label>
           <select id="replace"></select>
         </div>
-        <p class="muted">No LCD, abra <strong>Selecionar modelos → Instalar via Wi-Fi</strong> e informe o código exibido.</p>
+        <p class="muted">No LCD, abra <strong>Selecionar modelos → Gerenciar via Wi-Fi</strong> e informe o código exibido.</p>
         <div><label for="code">Código do LCD</label><input id="code" required inputmode="numeric" pattern="[1-9][0-9]{5}" maxlength="6" autocomplete="off"></div>
         <div><button id="submit" type="submit">Instalar no Sipeed</button></div>
       </form>
     </section>
   </main>
+  <dialog id="delete-dialog" class="panel" aria-labelledby="delete-title">
+    <form id="delete-form" class="install-form">
+      <h2 id="delete-title">Excluir modelo</h2>
+      <p id="delete-description"></p>
+      <p class="muted">No LCD, abra <strong>Selecionar modelos → Gerenciar via Wi-Fi</strong> para obter o código.</p>
+      <div><label for="delete-code">Código do LCD</label><input id="delete-code" required inputmode="numeric" pattern="[1-9][0-9]{5}" maxlength="6" autocomplete="off"></div>
+      <p id="delete-error" class="error" role="status" hidden></p>
+      <div class="header-actions">
+        <button id="delete-cancel" type="button" class="secondary">Cancelar</button>
+        <button type="submit" class="danger">Confirmar exclusão</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

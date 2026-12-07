@@ -157,7 +157,7 @@ void showMenu(Screen menu = Screen::Home) {
         else if (i < ModelCount) label = models[i].name;
         else {
             const auto* entry = installedAt(i - ModelCount);
-            label = entry ? entry->name : "Instalar via Wi-Fi";
+            label = entry ? entry->name : "Gerenciar via Wi-Fi";
         }
         printText(30, top + 7, label,
                   active ? COLOR_WHITE : UniscNavy, 2);
@@ -420,7 +420,7 @@ void handleControl(const char* line) {
                     screen = Screen::Install;
                     randomSeed(micros());
                     const char* code = modelStore::arm();
-                    panel("Instalar modelo", "Informe o codigo na ferramenta", "B1 longo: cancelar");
+                    panel("Gerenciar modelos", "Informe o codigo na ferramenta", "B1 longo: cancelar");
                     printText(16, 110, code, UniscNavy, 3);
                     printText(16, 160, wifiSetup::address(), UniscNavy, 2);
                 }

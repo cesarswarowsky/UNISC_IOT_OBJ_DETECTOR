@@ -44,6 +44,7 @@ button:not(:disabled):hover { filter: brightness(.91); }
 button:disabled { opacity: .54; cursor: default; }
 button.secondary { color: var(--navy); background: #eaf2fa; border-color: #b4c9de; }
 button.export { background: var(--gold); color: #162a42; }
+button.danger { background: #9e2429; }
 :focus-visible { outline: 3px solid #0279b8; outline-offset: 2px; }
 .field-row { display: flex; gap: .4rem; }
 .field-row input { flex: 1 1 auto; }
@@ -99,6 +100,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0; }
 .install-form input { width: min(100%, 24rem); }
 .install-form select { max-width: 24rem; }
 .install-form p { margin: 0; }
+#models { list-style: none; padding: 0; }
+#models li { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .5rem 0; }
+#delete-dialog { width: min(28rem, calc(100% - 2rem)); }
+#delete-dialog::backdrop { background: #12263899; }
 #training-log { color: #ecf5fd; background: #163047; padding: .8rem; max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .workspace { grid-template-columns: minmax(0, 1fr) minmax(12rem, .5fr); }

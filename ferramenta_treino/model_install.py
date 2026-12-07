@@ -18,6 +18,11 @@ CHUNK_BYTES = 3072
 REQUEST_GAP = 0.15
 
 
+def validate_code(code):
+    if not isinstance(code, str) or not re.fullmatch(r"[1-9][0-9]{5}", code):
+        raise ValueError("Informe o código de seis dígitos exibido no LCD.")
+
+
 def model_name(value):
     value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,23}", value):
@@ -85,11 +90,10 @@ class InstallPlan:
     def summary(self):
         return {"id": self.id, "name": self.name, "size": len(self.model),
                 "models": self.models, "free_slots": self.free_slots,
-                "max_bytes": self.max_bytes, "eligible": self.eligible}
+                "max_bytes": self.max_bytes, "eligible": self.eligible, "generation": self.generation}
 
     def validate_selection(self, code, replace):
-        if not isinstance(code, str) or not re.fullmatch(r"[1-9][0-9]{5}", code):
-            raise ValueError("Informe o código de seis dígitos exibido no LCD.")
+        validate_code(code)
         if type(replace) is not int:
             raise ValueError("Seleção de substituição inválida.")
         if self.free_slots and replace == -1:

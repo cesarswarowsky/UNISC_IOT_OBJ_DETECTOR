@@ -30,5 +30,6 @@ bool authorized(unsigned code);
 bool begin(const void* metadata, size_t length, int replace, uint32_t revision);
 bool append(uint32_t offset, const void* data, size_t length);
 bool commit();
+bool remove(size_t id, uint32_t revision);
 uint8_t* load(const Entry& entry);
 }

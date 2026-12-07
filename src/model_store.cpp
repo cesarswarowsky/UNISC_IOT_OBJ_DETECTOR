@@ -239,12 +239,9 @@ bool append(uint32_t offset, const void* data, size_t length) {
     return true;
 }
 
-bool commit() {
-    if (!transfer.active || transfer.offset != transfer.entry.size || ~transfer.checksum != transfer.entry.checksum) return false;
-    Catalog next = catalog;
+static bool publish(Catalog& next) {
     next.magic = Magic;
     ++next.generation;
-    next.entries[transfer.destination] = transfer.entry;
     next.checksum = ~crc(~0u, &next, offsetof(Catalog, checksum));
     const unsigned copy = 1 - activeCopy;
     if (!writeFlash(CatalogStart + copy * Sector, &next, sizeof(next))) return false;
@@ -252,6 +249,21 @@ bool commit() {
     activeCopy = copy;
     disarm();
     return true;
+}
+
+bool commit() {
+    if (!transfer.active || transfer.offset != transfer.entry.size || ~transfer.checksum != transfer.entry.checksum) return false;
+    Catalog next = catalog;
+    next.entries[transfer.destination] = transfer.entry;
+    return publish(next);
+}
+
+bool remove(size_t id, uint32_t revision) {
+    if (!ready || transfer.active || revision != catalog.generation ||
+        id >= Capacity || !catalog.entries[id].size) return false;
+    Catalog next = catalog;
+    next.entries[id] = {};
+    return publish(next);
 }
 
 uint8_t* load(const Entry& entry) {

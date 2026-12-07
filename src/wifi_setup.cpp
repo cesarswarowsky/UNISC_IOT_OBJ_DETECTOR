@@ -547,6 +547,8 @@ void processModelRequest(int link, Request& request, const char* headersEnd) {
         ok = modelStore::authorized(code) && modelStore::append(offset, body, size);
     } else if (sscanf(request.data, "POST /models/commit/%u%c", &code, &end) == 2 && end == ' ') {
         ok = size == 0 && modelStore::authorized(code) && modelStore::commit();
+    } else if (sscanf(request.data, "POST /models/delete/%u/%u/%u%c", &offset, &revision, &code, &end) == 4 && end == ' ') {
+        ok = size == 0 && modelStore::authorized(code) && modelStore::remove(offset, revision);
     } else {
         reply(link, "404 Not Found", "Operacao desconhecida.");
         return;

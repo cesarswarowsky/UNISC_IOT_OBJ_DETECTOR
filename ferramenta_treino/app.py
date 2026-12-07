@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from dataset import BMP_LENGTH, Dataset
-from model_install import MAX_PACKAGE, InstallPlan
+from model_install import MAX_PACKAGE, InstallPlan, validate_code
 from training import Training, TrainingError
 
 ROOT = Path(__file__).resolve().parent
@@ -69,7 +69,7 @@ def device_request(address, path, method, data=None):
         if error.code == 409 and path == "/preview/ping":
             raise DeviceError("A prévia terminou. Clique em Voltar ao vivo.") from error
         if error.code == 409 and path.startswith("/models/"):
-            raise DeviceError("O Sipeed recusou a instalação. Abra Instalar via Wi-Fi no LCD, confira o código e consulte o espaço novamente.") from error
+            raise DeviceError("O Sipeed recusou a operação. Abra Gerenciar via Wi-Fi no LCD, confira o código e atualize a lista.") from error
         if error.code == 503 and path.startswith("/models"):
             raise DeviceError("A memória de modelos está indisponível no Sipeed.") from error
         if error.code == 503:
@@ -237,6 +237,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"ok": True})
             elif self.path == "/api/models/install":
                 self.run_install(payload)
+            elif self.path == "/api/models/catalog":
+                address = private_ip(payload.get("ip"))
+                with self.server.device_lock:
+                    catalog = json.loads(device_request(address, "/models", "GET"))
+                self.send_json(catalog)
+            elif self.path == "/api/models/delete":
+                address = private_ip(payload.get("ip"))
+                identifier, revision, code = payload.get("id"), payload.get("generation"), payload.get("code")
+                validate_code(code)
+                if (type(identifier) is not int or not 0 <= identifier < 4 or
+                        type(revision) is not int or not 0 <= revision <= 0xffffffff):
+                    raise ValueError("Atualize a lista e selecione um modelo instalado.")
+                with self.server.device_lock:
+                    device_request(address, f"/models/delete/{identifier}/{revision}/{code}", "POST", b"")
+                    self.server.install_plan = None
+                self.send_json({"ok": True})
             elif self.path == "/api/classes":
                 self.send_json(dataset.add_class(payload.get("name")), HTTPStatus.CREATED)
             elif self.path == "/api/training/start":
