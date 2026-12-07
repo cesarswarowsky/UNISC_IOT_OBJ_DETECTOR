@@ -261,13 +261,13 @@ GND comum obrigatório
 | Formato | 8-N-1 |
 | Direção K210→Arduino | IO10 (TX) → level shifter → D0 (RX) |
 | Direção Arduino→K210 | D1 (TX) → level shifter → IO9 (RX) |
-| Protocolo | Nano envia eventos de texto `UNISC`. K210 transmite telemetria JSON por linha |
+| Protocolo | Nano envia linhas de texto como `HELLO` e `B1 SHORT`. K210 transmite telemetria JSON por linha |
 | K210 USB debug | COM6 (UARTHS: IO4/IO5) |
 | Arduino USB debug | COM4 (Serial: D0/D1) |
 
 ### 4.3 Teste de Link Realizado
 
-- O Nano envia `UNISC HELLO` a cada dois segundos. A mensagem `UART Nano -> K210 confirmada` na COM6 confirma a recepção pela placa.
+- O Nano envia `HELLO` a cada dois segundos. A mensagem `UART Nano -> K210 confirmada` na COM6 confirma a recepção pela placa.
 - Os botões em D10 e D9 enviam eventos curtos e longos ao serem soltos. O firmware classifica como longo um pressionamento de pelo menos 700 ms.
 - O K210 transmite um `heartbeat` JSON a cada cinco segundos e a melhor detecção quando disponível. O programa atual do Nano é dedicado à leitura dos botões e à transmissão de eventos.
 

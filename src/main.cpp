@@ -416,13 +416,13 @@ void applyNavigation(const navigation::Decision& decision) {
 }
 
 void handleControl(const char* line) {
-    const bool hello = strcmp(line, "UNISC HELLO") == 0;
+    const bool hello = strcmp(line, "HELLO") == 0;
     Button button = Button::Confirm;
     if (!hello) {
-        if (strcmp(line, "UNISC B1 SHORT") == 0) button = Button::Up;
-        else if (strcmp(line, "UNISC B2 SHORT") == 0) button = Button::Down;
-        else if (strcmp(line, "UNISC B1 LONG") == 0) button = Button::Back;
-        else if (strcmp(line, "UNISC B2 LONG") != 0) return;
+        if (strcmp(line, "B1 SHORT") == 0) button = Button::Up;
+        else if (strcmp(line, "B2 SHORT") == 0) button = Button::Down;
+        else if (strcmp(line, "B1 LONG") == 0) button = Button::Back;
+        else if (strcmp(line, "B2 LONG") != 0) return;
     }
     if (!nanoSeen) {
         nanoSeen = true;

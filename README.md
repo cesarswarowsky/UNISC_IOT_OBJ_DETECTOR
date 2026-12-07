@@ -1,4 +1,4 @@
-﻿# Detector de objetos UNISC
+# Detector de objetos UNISC
 
 A câmera OV2640 captura quadros de 320 × 240. O K210 executa a detecção YOLOv2 na KPU e desenha caixas, nomes em português e porcentagens de confiança sobre a imagem no LCD ST7789. O Arduino Nano envia os comandos dos botões pela UART. No computador, a ferramenta web coleta fotos, salva anotações, treina detectores e instala modelos no Sipeed pela rede local.
 
@@ -109,8 +109,8 @@ pio device monitor -p COM6 -b 115200
 
 ## UART com o Nano
 
-A COM6 é o console USB do K210 e a COM4 é o console USB do Nano. O controle usa o TX do Nano (D1) ligado ao RX do K210 (IO9) pelo conversor de nível. A recepção foi confirmada com essa configuração. O TX do K210 usa IO10. Os pinos D0/D1 são compartilhados com o conversor USB do Nano. A gravação do Nano usa a velocidade de 57600 bps do bootloader clássico.
+A COM6 é o console USB do K210 e a COM4 é o console USB do Nano. O controle usa o TX do Nano (D1) ligado ao RX do K210 (IO9) pelo conversor de nível. A recepção foi confirmada com essa configuração. O TX do K210 usa IO10. Os pinos D0/D1 são compartilhados com o conversor USB do Nano. A gravação usa o perfil `nanoatmega328new`, com bootloader a 115200 bps.
 
-A UART funciona a 115200 bps, 8N1. O Nano envia uma linha `UNISC HELLO` a cada dois segundos e linhas como `UNISC B1 SHORT` e `UNISC B2 LONG` ao soltar os botões. Quando o K210 reconhece o primeiro evento, o menu informa que o controle está conectado e a COM6 registra `UART Nano -> K210 confirmada`. Ver `UNISC HELLO` apenas na COM4 confirma a transmissão pelo Nano. A mensagem correspondente na COM6 confirma a recepção pelo K210.
+A UART funciona a 115200 bps, 8N1. O Nano envia uma linha `HELLO` a cada dois segundos e linhas como `B1 SHORT` e `B2 LONG` ao soltar os botões. Quando o K210 reconhece o primeiro evento, o menu informa que o controle está conectado e a COM6 registra `UART Nano -> K210 confirmada`. Ver `HELLO` apenas na COM4 confirma a transmissão pelo Nano. A mensagem correspondente na COM6 confirma a recepção pelo K210.
 
 O K210 mantém a telemetria JSON com `heartbeat` e, quando há uma detecção, envia a classe de maior confiança em `detection`.

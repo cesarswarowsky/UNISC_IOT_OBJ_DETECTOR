@@ -27,7 +27,7 @@ struct Button {
             pressedAt = now;
             return;
         }
-        Serial.print(F("UNISC B"));
+        Serial.print(F("B"));
         Serial.print(id);
         Serial.println(now - pressedAt >= HoldMs ? F(" LONG") : F(" SHORT"));
     }
@@ -42,7 +42,7 @@ void setup() {
     pinMode(up.pin, INPUT_PULLUP);
     pinMode(down.pin, INPUT_PULLUP);
     Serial.begin(115200);
-    Serial.println(F("UNISC HELLO"));
+    Serial.println(F("HELLO"));
     lastHello = millis();
 }
 
@@ -52,6 +52,6 @@ void loop() {
     down.poll(now);
     if (now - lastHello >= HelloIntervalMs) {
         lastHello = now;
-        Serial.println(F("UNISC HELLO"));
+        Serial.println(F("HELLO"));
     }
 }
