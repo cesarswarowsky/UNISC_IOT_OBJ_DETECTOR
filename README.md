@@ -1,6 +1,8 @@
 ﻿# Detector de objetos UNISC
 
-A câmera OV2640 captura quadros de 320 × 240. O K210 executa o Tiny YOLOv2 na KPU e desenha caixas, nomes em português e porcentagens de confiança sobre a imagem no LCD ST7789. O LCD usa SPI0 a 15 MHz, conforme o esquemático do kit.
+A câmera OV2640 captura quadros de 320 × 240. O K210 executa a detecção YOLOv2 na KPU e desenha caixas, nomes em português e porcentagens de confiança sobre a imagem no LCD ST7789. O Arduino Nano envia os comandos dos botões pela UART. No computador, a ferramenta web coleta fotos, salva anotações, treina detectores e instala modelos no Sipeed pela rede local.
+
+Comece pelo [Guia do Detector de Objetos UNISC](Guia%20do%20Detector%20de%20Objetos%20UNISC.docx) para entender o kit. Consulte o [esquemático detalhado](ESQUEMATICO_DETALHADO.md) para conferir pinos, interfaces e a divisão da flash.
 
 ## Demonstração em sala
 
@@ -10,6 +12,7 @@ A opção **Selecionar modelos** abre a lista de detectores:
 
 - **Objetos gerais** usa o Tiny YOLOv2 de 20 classes. Comece por uma garrafa, cadeira ou pessoa. Depois experimente um monitor ou uma TV.
 - **Rostos** usa o detector YOLOv2 da Sipeed e marca a posição de rostos no quadro. [Detector de rostos](https://en.wiki.sipeed.com/soft/maixpy/en/course/ai/image/face_detect.html)
+- **Modelos instalados** aparecem com o nome informado na ferramenta web. **Gerenciar via Wi-Fi** mostra o código de autorização para instalar, substituir ou excluir um modelo.
 
 O LCD mostra uma tela de carregamento antes da detecção. A imagem continua visível quando não há detecções. Use **Câmera ao vivo** para enquadrar objetos antes de capturar fotos, com a imagem sem caixas.
 
@@ -48,11 +51,13 @@ Com Python 3.10 ou mais recente, execute na raiz do projeto:
 python ferramenta_treino/app.py --open
 ```
 
-O aplicativo roda em **http://127.0.0.1:8765**. Informe o IP do K210 e clique em **Ativar prévia**. Enquadre pelo LCD e clique em **Capturar foto**. A foto já fica guardada no computador. Para preparar outra captura, clique em **Voltar ao vivo**.
+O aplicativo roda em **http://127.0.0.1:8765** por padrão. Informe o IP do K210 e clique em **Ativar prévia**. Enquadre pelo LCD e clique em **Capturar foto**. A foto já fica guardada no computador. Para preparar outra captura, clique em **Voltar ao vivo**. A prévia contínua aparece no LCD. O navegador exibe o quadro capturado.
+
+Se a porta 8765 estiver ocupada, use `python ferramenta_treino/app.py --port 8766 --open`. A porta muda o endereço da ferramenta no computador. Continue usando o IP mostrado no LCD para identificar o Sipeed.
 
 Selecione uma classe, arraste sobre a foto para marcar cada objeto e clique em **Salvar anotações**. A lista permite revisar fotos anteriores e mudar ou remover as caixas. As contagens mostram quantas fotos e caixas salvas existem por classe. O banco local fica em `ferramenta_treino/.data/capturas.sqlite3`. Use `--data-dir` para gravar em outra pasta e `--port` para escolher outra porta.
 
-**Exportar conjunto VOC** baixa um ZIP com `images/`, `xml/` e `labels.txt`. O exportador usa as fotos anotadas e as classes presentes nelas. Ele conserva os originais de 320 × 240 no banco e gera cópias de 224 × 224 para o fluxo legado da Sipeed, mantendo a proporção com margens e transformando as caixas junto com a imagem. As classes têm nomes legíveis na interface e identificadores ASCII na exportação. O ZIP segue o formato do treinador, que ainda exige uma quantidade mínima de exemplos por classe. [Treinamento local da Sipeed](https://wiki.sipeed.com/soft/maixpy/en/course/ai/train/local.html)
+**Exportar conjunto VOC** baixa um ZIP com `images/`, `xml/` e `labels.txt` para a pasta de downloads do navegador. Salve pelo menos uma foto anotada para exportar. O exportador conserva os originais de 320 × 240 no banco e gera cópias de 224 × 224 para o treinador, com margens e caixas ajustadas na mesma proporção. As classes têm nomes legíveis na interface e identificadores ASCII na exportação. [Treinamento local da Sipeed](https://wiki.sipeed.com/soft/maixpy/en/course/ai/train/local.html)
 
 ### Instalar um modelo no Sipeed
 
@@ -64,13 +69,20 @@ Para liberar uma vaga, clique em **Listar modelos instalados**, escolha **Exclui
 
 ### Treinar um modelo
 
-No Windows, inicie o Docker Desktop no modo de contêineres Linux e abra **Treinar modelo** na ferramenta. Salve anotações suficientes para as classes que aparecerão neste treinamento. O fluxo da Sipeed aceita entre **100 e 2.000 caixas por classe**. Escolha o número de épocas e clique em **Iniciar treinamento**. A primeira execução baixa e prepara a imagem com TensorFlow e nncase. O treino usa a CPU do computador.
+No Windows, inicie o Docker Desktop no modo de contêineres Linux e abra **Treinar modelo** na ferramenta. O projeto está configurado para aceitar entre **10 e 2.000 caixas salvas por classe usada**. Os limites são definidos por `TRAIN_MIN` e `TRAIN_MAX` em `ferramenta_treino/dataset.py`. Reinicie a ferramenta depois de alterar o mínimo, que também é repassado ao treinador. Escolha o número de épocas e clique em **Iniciar treinamento**. A ferramenta inicia o contêiner automaticamente. TensorFlow treina o detector na CPU e nncase converte a saída para KModel v3.
 
 A ferramenta acompanha o progresso da execução, mantém um log e oferece os botões **Baixar .kmodel** e **Baixar pacote K210** depois que a conversão termina. O pacote contém o modelo KModel v3, as classes, as âncoras, o relatório e o arquivo `modelo.json` com as dimensões e o pré-processamento de entrada. Os trabalhos ficam dentro da pasta de dados em `treinamentos/`.
 
-O treinamento e a conversão acontecem no computador. Para adicionar o novo modelo ao menu do firmware, ainda é preciso integrar seus parâmetros e o pré-processamento de 320 × 240 para 224 × 224 antes de gravar o K210.
+Use **Baixar pacote K210** para instalar um detector pela página **Instalar modelo**. O firmware usa as classes e as âncoras do pacote. Na inferência, ele redimensiona o quadro de 320 × 240 para 224 × 168, acrescenta 28 linhas cinza no topo e na base e converte as caixas de volta às coordenadas do LCD.
 
-O modelo VOC tem 20 classes, incluindo monitor/TV. Para demonstrar também mouse, teclado, celular e chave, será necessário treinar um detector com essas classes e exportar um modelo compatível com a KPU do K210. A Sipeed fornece um fluxo de treinamento YOLOv2 para essa família. Ao trocar o modelo, ajuste também as classes, âncoras, dimensões e formato de saída em `src/detector.cpp`. [maix_train](https://github.com/sipeed/maix_train)
+O modelo **Objetos gerais** tem 20 classes, incluindo monitor/TV. Para acrescentar classes como mouse, teclado, celular ou chave, inclua essas classes nas anotações, treine um modelo e instale o pacote gerado. Dez caixas permitem testar o fluxo de treino e conversão. Para avaliar reconhecimento, use fotos variadas e imagens que ficaram fora do treino. [maix_train](https://github.com/sipeed/maix_train)
+
+## Organização do código
+
+- `src/navigation.cpp` decide o que os botões fazem em cada tela. `src/main.cpp` executa essas ações e reúne as funções de desenho do LCD.
+- `src/detector.cpp` interpreta a saída da KPU e filtra as caixas. `src/model_store.cpp` mantém os modelos instalados e o catálogo na flash.
+- `ferramenta_treino/app.py` atende o navegador. `model_install.py` coordena a instalação e a exclusão, `sipeed.py` comunica com a placa e `training.py` executa o treino no Docker.
+- `test/navigation` cobre decisões dos botões. `test/model_store` simula interrupções e reinícios da flash. Os testes do serviço web rodam com `python -m unittest discover -s ferramenta_treino`.
 
 ## Compilar e gravar no Windows
 

@@ -1,7 +1,7 @@
-# Esquemático Detalhado — Sistema de Identificação de Imagem Windows 11
+# Esquemático detalhado do Detector de Objetos UNISC
 
 > Documento consolidado a partir dos esquemáticos fornecidos (imagens e PDF do kit IoT UNISC).
-> Última atualização: 2026-12-04
+> Atualizado em 6 de dezembro de 2026.
 
 ---
 
@@ -26,7 +26,7 @@
 │             │   (MOSFET 5V↔3.3V bidirecional)│                   │
 │             │   ┌──────────────────────┐    │                    │
 │             │   │ 2 canais UART        │    │                    │
-│             │   │ TX/RX invertidos     │    │                    │
+│             │   │ Liga TX ao RX        │    │                    │
 │             │   └──────────────────────┘    │                    │
 │             │                               │                    │
 └─────────────┼───────────────────────────────┼────────────────────┘
@@ -51,7 +51,7 @@
 |---|---|
 | MCU | Kendryte K210 (dual-core RISC-V 64-bit @ 400MHz) |
 | RAM | 6 MB (SRAM) + 2 MB (AI MEM) |
-| Flash | 16 MB (SPI flash onboard) |
+| Flash | 16 MiB (flash SPI interna) |
 | KPU | Acelerador de rede neural (convolution engine) |
 | USB-Serial | CH340 → **COM6** (configuração atual) |
 | Framework | MaixDuino (PlatformIO `kendryte210`) |
@@ -62,8 +62,8 @@
 |---|---|---|---|
 | IO4 | RX0 / UARTHS_RX | UART debug RX | **COM6** (recebe comandos PC) |
 | IO5 | TX0 / UARTHS_TX | UART debug TX | **COM6** (envia debug/prints) |
-| IO9 | RX_SIPEED / UART externo RX | UART externo RX (U4 terminal 10) |
-| IO10 | TX_SIPEED / UART externo TX | UART externo TX (U4 terminal 11) |
+| IO9 | RX_SIPEED / UART externo RX | UART externo RX (U4 terminal 10) | Recebe os comandos do Nano |
+| IO10 | TX_SIPEED / UART externo TX | UART externo TX (U4 terminal 11) | Saída da telemetria do K210 |
 | IO11 | BOOT_KEY0 / LED4 | Botão boot + LED | LED4 acende (não controlado) |
 | — | TCK_100 | JTAG TCK | Debug/JTAG |
 | — | TDI | JTAG TDI | Debug/JTAG |
@@ -71,16 +71,17 @@
 | — | TDO | JTAG TDO | Debug/JTAG |
 | — | ISP_RX | ISP RX | Bootloader ISP |
 | — | ISP_TX | ISP TX | Bootloader ISP |
-| — | WIFI_TX_MCU_RX | ESP8285 TX → K210 RX | WiFi (não usado) |
-| — | WIFI_RX_MCU_TX | K210 TX → ESP8285 RX | WiFi (não usado) |
-| — | WIFI_EN | WiFi enable | WiFi (não usado) |
+| IO6 | WIFI_TX_MCU_RX | ESP8285 TX → K210 RX | Recepção da UART do rádio |
+| IO7 | WIFI_RX_MCU_TX | K210 TX → ESP8285 RX | Transmissão da UART do rádio |
+| IO8 | WIFI_EN | Habilitação do ESP8285 | Controle pelo firmware |
+| IO0 | Controle do rádio | Saída digital | Inicialização mantida em nível baixo pelo firmware |
 | — | BOTAO3 | Botão 3 | Não usado |
 | — | LED_G | LED verde | Não usado |
 | — | LED_R | LED vermelho | Não usado |
 | — | LED_B | LED azul | Não usado |
 | — | BOOT_KEY0 | Botão boot | Reset/boot |
 
-> \* Os labels RX_SIPEED/TX_SIPEED no esquemático estavam **invertidos** em relação ao funcionamento real. Verificado empiricamente: **TX=IO10, RX=IO11** funciona com o Arduino.
+O firmware atual configura **RX em IO9** e **TX em IO10**. A recepção de comandos do Nano foi validada com D1 ligado a IO9 pelo conversor de nível.
 
 ### 2.3 Pinos — Câmera OV2640 (interface DVP)
 
@@ -116,7 +117,7 @@
 - `SPIClass spi_(SPI0)` — **SPI0 é obrigatório** para LCD onboard
 - `lcd.begin(freq, color)` — frequência SPI configurável
 - Resolução: 320×240 RGB565
-- **Frequência estável confirmada: 15 MHz** (~12 FPS)
+- O controlador SPI0 opera a **15 MHz**. A taxa de quadros varia com a captura, a inferência e o desenho.
 - 20 MHz e 26 MHz corrompem a imagem (integridade de sinal)
 
 ### 2.5 Pinos — SPI0 / SPI1
@@ -149,7 +150,7 @@
 
 ### 2.7 Configuração UART no Firmware (K210)
 
-Arquivo: `k210-windows-detector/src/config/uart_config.h`
+Referência no repositório em [src/main.cpp](src/main.cpp).
 
 ```cpp
 #define UART_BAUD_RATE      115200
@@ -173,7 +174,7 @@ Uso: `Serial1.begin(115200, UART_RX_PIN, UART_TX_PIN)`
 | RAM | 2 KB |
 | Flash | 30 KB (optiboot) |
 | USB-Serial | CH340/FTDI → **COM4** (configuração atual) |
-| Bootloader | Optiboot (upload @ 115200) |
+| Gravação | Perfil `nanoatmega328` no PlatformIO, bootloader clássico a 57.600 bps |
 | Framework | Arduino (PlatformIO `atmelavr`) |
 
 ### 3.2 Pinos — Mapeamento Completo (do esquemático do kit)
@@ -223,7 +224,7 @@ Uso: `Serial1.begin(115200, UART_RX_PIN, UART_TX_PIN)`
 
 ### 3.5 Configuração UART no Firmware (Arduino)
 
-Arquivo: `arduino-io-controller/src/config/uart_config.h`
+Referência no repositório em [src/nano/main.cpp](src/nano/main.cpp).
 
 ```cpp
 #define UART_BAUD_RATE      115200
@@ -260,17 +261,15 @@ GND comum obrigatório
 | Formato | 8-N-1 |
 | Direção K210→Arduino | IO10 (TX) → level shifter → D0 (RX) |
 | Direção Arduino→K210 | D1 (TX) → level shifter → IO9 (RX) |
-| Protocolo | JSON por linha (`\n` terminador) |
+| Protocolo | Nano envia eventos de texto `UNISC`. K210 transmite telemetria JSON por linha |
 | K210 USB debug | COM6 (UARTHS: IO4/IO5) |
 | Arduino USB debug | COM4 (Serial: D0/D1) |
 
 ### 4.3 Teste de Link Realizado
 
-- ✅ K210 envia `{"type":"heartbeat","ts":...}` a cada 5s
-- ✅ Arduino recebe e imprime `Heartbeat received from K210`
-- ✅ K210→Arduino funcionando (IO10 → D0)
-- ❌ Arduino→K210 não está funcionando (D1 → IO11) - possível problema no level shifter unidirecional ou conexão física
-- Baud rates testados: 9600, 19200, 115200
+- O Nano envia `UNISC HELLO` a cada dois segundos. A mensagem `UART Nano -> K210 confirmada` na COM6 confirma a recepção pela placa.
+- Os botões em D10 e D9 enviam eventos curtos e longos ao serem soltos. O firmware classifica como longo um pressionamento de pelo menos 700 ms.
+- O K210 transmite um `heartbeat` JSON a cada cinco segundos e a melhor detecção quando disponível. O programa atual do Nano é dedicado à leitura dos botões e à transmissão de eventos.
 
 ---
 
@@ -289,7 +288,7 @@ GND comum obrigatório
 
 - ⚠️ **K210 NÃO está conectado ao RS-485** — testado, sem comunicação
 - RS-485 é para o Arduino falar com dispositivos externos via CN4
-- Implementação RS-485 no firmware foi criada (`rs485_comm.cpp`) mas **desabilitada**
+- O firmware atual do Nano utiliza D0/D1 para o controle UART e deixa o RS-485 disponível para uso futuro.
 
 ---
 
@@ -301,12 +300,12 @@ GND comum obrigatório
 | **Level shifter MOSFET** | Entre K210 e Arduino | Conversão 5V↔3.3V bidirecional (2ch UART) |
 | **C7 100nF** | VIN do Arduino | Filtro de ruído na alimentação 12V |
 | **LEDs Sipeed** | K210 board | LED_G, LED_R, LED_B, LED3-, LED4 (IO16/17) |
-| **Botões** | Ambos | BOTAO1/2 (Arduino D9/D10), BOTAO3 (K210), BOOT_KEY0 (K210 IO17) |
+| **Botões** | Ambos | BOTAO1 em D10 e BOTAO2 em D9 no Nano. BOTAO3 e BOOT_KEY0 na placa do K210 |
 | **MCP9701A** | Arduino A0 | Sensor temp analógico (10 mV/°C, -40~125°C) |
 | **NTC** | Arduino A1 | Termistor (precisa divisor de tensão) |
 | **LDR** | Arduino A3 | Sensor de luz ambiente |
 | **Sensor FONTE** | Arduino A2 | Divisor para medir tensão 12V/5V |
-| **ESP8285** | K210 board | WiFi (presente mas não usado) |
+| **ESP8285** | Maix Dock | Portal de configuração, acesso Wi-Fi em modo cliente, captura e gerenciamento de modelos |
 | **CH340** | Ambos | USB-serial (COM6 K210, COM4 Arduino) |
 
 ---
@@ -318,10 +317,11 @@ GND comum obrigatório
 | Recurso | Pinos | Status |
 |---|---|---|
 | Câmera OV2640 | DVP_* + I2C | ✅ Funcionando (320×240 RGB565) |
-| LCD ST7789 | IO36-39 + SPI0 | ✅ Funcionando (15 MHz, ~12 FPS) |
+| LCD ST7789 | IO36-39 + SPI0 | Imagem e interface a 15 MHz de clock SPI |
 | UART debug | IO4/IO5 (UARTHS) | ✅ COM6 — monitor + upload |
-| UART externo | IO9/IO10 (Serial1) | ⚠️ Configurado para IO9/IO10 conforme esquemático |
-| WiFi ESP8285 | WIFI_* | ❌ Não usado |
+| UART externo | IO9/IO10 (Serial1) | Recepção dos comandos do Nano e transmissão de telemetria |
+| Wi-Fi ESP8285 | IO6/IO7/IO8, controle em IO0 | Rádio ativo para portal, captura e gerenciamento de modelos |
+| Flash interna | SPI3 | Firmware, pesos embutidos e catálogo de modelos instalados |
 | Microfone/I2S | MIC_*, I2S_* | ❌ Não usado |
 | SD card | SPI1 | ❌ Placa não tem slot SD |
 
@@ -329,44 +329,41 @@ GND comum obrigatório
 
 | Recurso | Pinos | Status |
 |---|---|---|
-| UART link K210 | D0/D1 (Serial) | ⚠️ K210→Arduino funcionando, Arduino→K210 não funciona |
-| LED1 | D8 | ✅ Funciona |
-| LED2 | D7 | ✅ Funciona |
+| UART link K210 | D0/D1 (Serial) | Comandos Nano → K210 confirmados pelo console da COM6 |
+| LED1 | D8 | Disponível no hardware |
+| LED2 | D7 | Disponível no hardware |
 | BOTAO1 | D10 | ✅ Funciona |
 | BOTAO2 | D9 | ✅ Funciona |
-| RELE1 | D4 | ⚠️ Configurado, não testado |
+| RELE1 | D4 | Disponível no hardware |
 | RELE2 | A7 | ❌ Impossível (A7 só entrada) |
-| RS-485 | D2/D3/D13 | ⚠️ Implementado, sem uso |
-| Sensores A0-A3 | MCP9701A, NTC, FONTE, LDR | ⚠️ Configurados, não implementados |
+| RS-485 | D2/D3/D13 | Disponível para periféricos externos |
+| Sensores A0-A3 | MCP9701A, NTC, FONTE, LDR | Disponíveis no hardware |
 
 ### Entre os MCUs
 
 | Sinal | Origem | Destino | Meio | Status |
 |---|---|---|---|---|
-| UART K210→Arduino | IO10 (TX) | D0 (RX_NANO) | Level shifter | ✅ Funcionando |
-| UART Arduino→K210 | D1 (TX_NANO) | IO9 (RX) | Level shifter | ⚠️ A testar com IO9/IO10 |
+| UART K210→Arduino | IO10 (TX) | D0 (RX_NANO) | Level shifter | Telemetria enviada pelo firmware K210 |
+| UART Arduino→K210 | D1 (TX_NANO) | IO9 (RX) | Level shifter | Recepção validada no K210 |
 | GND | Comum | Comum | Trilha da placa | ✅ |
 
 ---
 
 ## 8. Observações e Ressalvas do Esquemático
 
-1. **`RX_SIPEED`/`TX_SIPEED` invertidos**: Os labels do esquemático sugerem IO10=RX e IO11=TX, mas o funcionamento real validado é **IO10=TX, IO11=RX**. Possível erro de nomenclatura no esquemático original ou no level shifter.
+1. **Pinagem da UART de controle.** Use **IO9 para RX e IO10 para TX** no K210. A COM6 é o console e a gravação via USB-serial. A COM4 é o console e a gravação do Nano.
 
 2. **MOSFET do level shifter**: Marcado BS170 (N-channel) mas desenhado como P-channel — verificar componente real na placa se houver problemas.
 
 3. **RELE2 em A7**: Erro de projeto — A6/A7 são somente entradas no ATmega328P. Relé 2 não pode ser acionado por esse pino.
 
-4. **Sem SD card**: A placa não possui slot SD — templates devem ser embutidos em flash (16MB disponível, usando <2%).
+4. **Flash interna.** A placa usa a flash SPI de 16 MiB. Os primeiros 4 MiB ficam reservados ao firmware. De `0x400000` a `0xDFFFFF` ficam cinco áreas físicas de 2 MiB, com quatro vagas para modelos e uma área temporária. Em `0xE00000` e `0xE01000` ficam duas cópias do catálogo, em setores de 4 KiB. O firmware publica a nova geração após validar a gravação.
 
 5. **RS-485 isolado**: O barramento RS-485 (LTC485 + CN4) serve apenas ao Arduino para comunicação externa, não conecta o K210.
 
 6. **Diagrama de blocos original** (`Board_Schematic.pdf`): É um diagrama de interconexão de 1 página, não um esquemático elétrico completo com nets e componentes.
 
-7. **Arduino→K210 não funciona**: Apesar de a comunicação K210→Arduino funcionar perfeitamente, a direção inversa (Arduino→K210) não está funcionando. Possíveis causas:
-   - Level shifter pode ser unidirecional (apenas um canal funcional)
-   - Conexão física D1→IO11 pode estar quebrada
-   - MOSFET do canal RX pode estar defeituoso
+7. **USB e Wi-Fi têm papéis distintos.** A COM6 usa CH340 para gravação e console. O portal e a ferramenta web acessam a placa pela rede Wi-Fi. A imagem ao vivo é exibida no LCD e o navegador recebe a foto capturada.
 
 ---
 
@@ -374,10 +371,8 @@ GND comum obrigatório
 
 - Imagens de esquemático fornecidas pelo usuário (K210 Maix Dock, Arduino Nano, RS-485, level shifter)
 - `Board_Schematic.pdf` — diagrama de blocos do kit IoT UNISC (IOT2107R0)
-- Configurações validadas em firmware:
-  - `k210-windows-detector/src/config/uart_config.h`
-  - `k210-windows-detector/src/config/lcd_config.h`
-  - `arduino-io-controller/src/config/pin_config.h`
-  - `arduino-io-controller/src/config/uart_config.h`
-- Testes empíricos de comunicação UART (9600→115200 baud)
+- [src/main.cpp](src/main.cpp) e [src/nano/main.cpp](src/nano/main.cpp), para LCD, pinos, UART e botões.
+- [src/wifi_setup.cpp](src/wifi_setup.cpp) e [src/model_store.cpp](src/model_store.cpp), para rádio e armazenamento.
+- [platformio.ini](platformio.ini), para ambientes de compilação e portas de gravação.
+- [Testes de recuperação da flash simulada](test/model_store/check.cpp).
 - Configuração atual de portas COM: K210=COM6, Arduino=COM4
